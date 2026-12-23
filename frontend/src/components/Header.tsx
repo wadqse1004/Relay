@@ -1,5 +1,7 @@
 import { useNavigate } from "react-router-dom";
+import { disconnectNotificationSocket } from "../api/socket";
 import { useTheme } from "../hooks/useTheme";
+import NotificationBell from "./NotificationBell";
 
 export default function Header() {
   const navigate = useNavigate();
@@ -7,6 +9,7 @@ export default function Header() {
   const { theme, toggleTheme } = useTheme();
 
   const handleLogout = () => {
+    disconnectNotificationSocket();
     localStorage.removeItem("access_token");
     navigate("/login");
   };
@@ -17,7 +20,8 @@ export default function Header() {
 
       </div>
 
-      <div style={{ display: "flex", gap: "12px" }}>
+      <div style={{ display: "flex", alignItems: "center", gap: "12px" }}>
+        <NotificationBell />
         <button
   type="button"
   className="relay-login-theme"

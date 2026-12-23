@@ -1,3 +1,12 @@
+export type LeaveTypeOption = {
+  id: number;
+  code: string;
+  name: string;
+  description?: string | null;
+  sort_order: number;
+  is_active: boolean;
+};
+
 export type LeaveBalance = {
   id: number;
   user_id: number;

@@ -214,3 +214,119 @@
 - [x] 최종 승인 후 연차 잔액 차감 확인
 - [x] 반려 후 문서 REJECTED 확인
 - [x] React Effect 경고 정리
+
+## Day 12 — Issue Database
+
+- [x] `issues` 테이블 DDL 작성 및 생성
+- [x] `issue_comments` 테이블 DDL 작성 및 생성
+- [x] `issue_histories` 테이블 DDL 작성 및 생성
+- [x] `issue_attachments` 테이블 DDL 작성 및 생성
+- [x] Issue 관련 FK / UNIQUE / INDEX 구성
+- [x] `ISSUE_TYPE` 공통코드 Seed 추가 (`BUG`, `IMPROVEMENT`, `FEATURE`, `INQUIRY`)
+- [x] `ISSUE_STATUS` 공통코드 Seed 추가 (`OPEN`, `IN_PROGRESS`, `IN_REVIEW`, `RESOLVED`, `CLOSED`, `HOLD`)
+- [x] `ISSUE_PRIORITY` 공통코드 Seed 추가 (`LOW`, `MEDIUM`, `HIGH`, `URGENT`)
+- [x] `Application` SQLAlchemy Model 생성
+- [x] `Issue` SQLAlchemy Model 생성
+- [x] `IssueComment` SQLAlchemy Model 생성
+- [x] `IssueHistory` SQLAlchemy Model 생성
+- [x] `IssueAttachment` SQLAlchemy Model 생성
+- [x] `app/models/__init__.py` ORM Metadata 등록
+- [x] 테스트용 Issue / Comment / History / Attachment Seed 작성 (`005_issue_test_seed.sql`)
+- [x] PostgreSQL 스키마 / Seed / JOIN / ORM 조회 검증
+
+## Day 13 — Issue API & Basic Filtering
+
+- [x] `approval_service.py` 비-휴가 결재문서 최종 승인 시 `balance` 참조 버그 수정 및 회귀 검증
+- [x] Issue Pydantic Schema 생성 (`IssueCreate`, `IssueUpdate`, `IssueListResponse`, `IssueDetailResponse`)
+- [x] Issue Repository 구현 (`flush()` 기반 Issue/History 추가, 공통코드/사용자/애플리케이션 조회)
+- [x] Issue 목록 단일 및 복수 조건 조합 필터 구현 (`status`, `issue_type`, `priority`, `assignee_id`, `reporter_id`, `application_id`)
+- [x] Issue Service 구현 (이슈 번호 생성, 기본 상태 `OPEN`, 공통코드 및 사용자/애플리케이션 검증)
+- [x] Issue 생성 시 `issue_histories` `CREATE` 이력 단일 Transaction 처리 및 실패 시 Rollback
+- [x] POST `/api/issues` 구현
+- [x] GET `/api/issues` 구현 (공통코드 `code` 기반 Query Parameter 필터)
+- [x] GET `/api/issues/{issue_id}` 구현 (미존재 시 404)
+- [x] FastAPI Router 등록 (`main.py`) 및 OpenAPI 확인
+- [x] BUG / FEATURE 생성, 단일·복수 필터, 404/400 예외, PostgreSQL/ORM `CREATE` 이력 검증
+
+## Day 14 — Issue Create & List UI
+
+- [x] 최소 조회 전용 `GET /api/applications` API 추가 (`Router → Service → Repository → DB`)
+- [x] 프론트엔드 Issue 타입 정의 (`frontend/src/types/issue.ts`)
+- [x] 프론트엔드 Issue API 모듈 구현 (`createIssue`, `getIssues`, `getIssue`, `getIssueUsers`, `getIssueApplications`)
+- [x] `IssuesPage` 이슈 등록 폼 구현 (프로그램, 유형, 우선순위, 담당자 선택, 완료 예정일, 제목, 설명)
+- [x] `IssuesPage` 이슈 목록 테이블 구현 (이슈 번호, 유형, 제목, 상태, 우선순위, 프로그램, 등록자, 담당자, 등록일)
+- [x] 상태 / 유형 / 우선순위 / 담당자 단일 및 복수 필터 연동 및 필터 초기화 구현
+- [x] 이슈 등록 후 목록 자동 재조회 및 성공/오류 메시지 처리
+- [x] Router(`/issues`) 및 Sidebar(`이슈 관리`) 메뉴 연결
+- [x] Light / Dark 테마 CSS 변수 기반 스타일 적용
+- [x] ESLint / TypeScript / Vite Build 및 헤드리스 Chrome E2E 연동 검증
+
+## Day 15 — Issue Detail, Comments & History
+
+- [x] 최소 조회 전용 `GET /api/common-codes/{group_code}` API 추가 (`Router → Service → Repository → DB`)
+- [x] `LeavePage.tsx` `LEAVE_TYPE` DB PK 하드코딩 제거 (`GET /api/common-codes/LEAVE_TYPE` 동적 조회) 및 연차 신청 회귀 검증
+- [x] Issue Comment / History Pydantic Schema 추가 (`IssueCommentCreate`, `IssueCommentResponse`, `IssueHistoryResponse`)
+- [x] Issue Comment / History Repository 구현 (`flush()` 기반 저장, `created_at ASC, id ASC` 정렬 JOIN 조회)
+- [x] Issue Comment / History Service 구현 (미존재 이슈 404, 빈 댓글/미존재 사용자 검증, 단일 Transaction `commit`/`rollback`)
+- [x] POST `/api/issues/{issue_id}/comments`, GET `/api/issues/{issue_id}/comments` 구현
+- [x] GET `/api/issues/{issue_id}/histories` 구현 (`action`, `actor_name`, `before_value`, `after_value`, `comment`, `created_at`)
+- [x] `IssueDetailPanel` 구현 및 `IssuesPage` 행 선택 상세 패널 연결 (12개 상세 항목 표시)
+- [x] 상세 패널 내 댓글 목록 조회 / 신규 댓글 등록 / 자동 재조회 구현
+- [x] 상세 패널 내 변경 이력 리스트(`CREATE` 등 action, actor, 변경 전/후 값, 시간) 표시
+- [x] Light / Dark 테마 스타일 적용, ESLint / TypeScript / Vite Build / `py_compile` 및 E2E 검증
+
+## Day 16 — Mention Foundation
+
+- [x] `users` / `departments` 기존 DB·ORM 구조 확인 (신규 DB 테이블 없이 기반 설계)
+- [x] Mention Pydantic Schema 정의 (`MentionTargetType`, `MentionTargetItem`, `MentionInput`)
+- [x] Mention Repository 구현 (활성 사용자/부서 검색, 부서별·전체 활성 사용자 ID 조회)
+- [x] Mention Service 구현 (`search_mention_targets`, `deduplicate_mentions`, `resolve_mention_recipients`)
+- [x] Recipient Resolution 규칙 구현 (`USER` / `DEPARTMENT` / `ALL`, 작성자 제외, 비활성 사용자 제외, 중복 제거)
+- [x] GET `/api/mentions/targets` API 구현 (`q`, `current_user_id`, `limit`) 및 Router 등록
+- [x] POST `/api/issues/{issue_id}/comments` 구조화 `mentions[]` 연동 및 기존 요청 하위 호환 유지
+- [x] 프론트엔드 Mention 타입 및 API 모듈 구현 (`types/mention.ts`, `api/mention.ts`)
+- [x] `IssueDetailPanel` 댓글 `@` Autocomplete UI 구현 (`USER` / `DEPARTMENT` / `ALL` 구분, 마우스·키보드 탐색, 구조화 `mentions[]` 전송)
+- [x] Light / Dark 테마 스타일 적용, Validation/Resolution 9종 테스트 및 헤드리스 Chrome E2E 검증
+
+## Day 17 — Notification DB & API
+
+- [x] `notifications` 테이블 DDL 작성 및 생성 (`database/ddl/005_notification.sql`)
+- [x] `NOTIFICATION_TYPE` 공통코드 그룹 및 `ISSUE_MENTION` 코드 Seed 추가 (`database/seed/006_notification_seed.sql`)
+- [x] `Notification` SQLAlchemy Model 생성 및 `app/models/__init__.py` 등록
+- [x] Mention → Notification 생성 단일 Transaction 연동 (`issue_service` → `mention_service` → `notification_service`)
+- [x] Notification Pydantic Schema / Repository / Service / Router 구현 (`Router → Service → Repository → DB`)
+- [x] GET `/api/notifications` 구현 (`recipient_id`, `unread_only`, `limit`, 최신순 정렬)
+- [x] PATCH `/api/notifications/{notification_id}/read` 구현 (본인 검증 403, 멱등 읽음 처리, `read_at` 기록)
+- [x] PATCH `/api/notifications/read-all` 구현 (수신자 미읽음 알림 전체 읽음 처리)
+- [x] 프론트엔드 최소 Notification 타입 및 API 모듈 준비 (`types/notification.ts`, `api/notification.ts`)
+- [x] Mention 알림 생성 8종, 강제 실패 트랜잭션 롤백, Notification API 및 정적 검사 검증
+- [x] `docs/DATABASE.md` Notification Domain 반영
+
+## Day 18 — Realtime Notification Transport (Socket.IO)
+
+- [x] `python-socketio` (Backend) 및 `socket.io-client` (Frontend) 의존성 추가
+- [x] Socket.IO ASGI 서버 구현 (`backend/app/core/socketio_server.py`) 및 `app/main.py` 통합 (`ASGIApp`)
+- [x] 연결 시 `auth.user_id` 검증 (미존재/비활성 사용자 거부) 및 `user:{user_id}` Room join / disconnect 로깅
+- [x] DB Transaction과 실시간 전송 분리 (`issue_service` `db.commit()` 이후 best-effort `notification:new` emit)
+- [x] emit 실패 시 로깅만 수행하고 커밋된 DB 트랜잭션은 롤백하지 않도록 격리
+- [x] 프론트엔드 Socket.IO 클라이언트 모듈 구현 (`frontend/src/api/socket.ts`, StrictMode/HMR 중복 연결·리스너 방어)
+- [x] 다중 사용자 연결/거부, `USER`/`DEPARTMENT`/`ALL`/중복 실시간 수신 격리, 오프라인·실패 복원력, 기존 REST 및 정적 검사 검증
+
+## Day 19 — Realtime Notification UI
+
+- [x] REST(`VITE_API_BASE_URL`) 및 Socket(`VITE_SOCKET_URL` fallback `API_BASE_URL`) 서버 URL 환경변수 통일
+- [x] `useNotifications` Custom Hook 구현 (초기 REST 로드, Socket `notification:new` 실시간 수신, `notification.id` 기준 dedupe 및 REST/Socket 병합)
+- [x] `NotificationBell` 컴포넌트 구현 (인라인 SVG Bell, unread badge 0 숨김 / 99+ 제한, Dropdown 목록)
+- [x] 단건 읽음 처리(`PATCH /api/notifications/{id}/read`, 이미 읽음 시 중복 호출 방지, 실패 시 상태 유지)
+- [x] 전체 읽음 처리(`모두 읽음` → `PATCH /api/notifications/read-all`, unread 0일 때 비활성화)
+- [x] `ISSUE` 알림 클릭 시 `/issues?issueId={entity_id}` 이동 및 `IssueDetailPanel` 자동 오픈 연동
+- [x] `Header` 알림 Bell 배치 및 로그아웃 시 Socket 연결 정리
+- [x] Light / Dark 테마 스타일 적용, 다중 탭 실시간 수신/격리·오프라인/실패 복원력·기존 페이지 회귀 E2E 및 `lint`/`build` 검증
+
+
+
+
+
+
+
+

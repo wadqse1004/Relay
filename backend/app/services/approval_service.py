@@ -235,22 +235,22 @@ def approve_document(
                     year=leave_request.start_date.year,
                 )
 
-            if balance is None:
-                raise HTTPException(
-                    status_code=400,
-                    detail="연차 잔액 정보를 찾을 수 없습니다.",
-                )
+                if balance is None:
+                    raise HTTPException(
+                        status_code=400,
+                        detail="연차 잔액 정보를 찾을 수 없습니다.",
+                    )
 
-            if balance.remaining_days < leave_request.days:
-                raise HTTPException(
-                    status_code=400,
-                    detail="잔여 연차가 부족합니다.",
-                )
+                if balance.remaining_days < leave_request.days:
+                    raise HTTPException(
+                        status_code=400,
+                        detail="잔여 연차가 부족합니다.",
+                    )
 
-            balance.used_days += leave_request.days
-            balance.remaining_days -= leave_request.days
-            balance.updated_by = request.approver_id
-            balance.updated_at = now
+                balance.used_days += leave_request.days
+                balance.remaining_days -= leave_request.days
+                balance.updated_by = request.approver_id
+                balance.updated_at = now
 
         db.commit()
         db.refresh(document)

@@ -4,19 +4,15 @@ import {
   createLeaveRequest,
   getLeaveBalance,
   getLeaveRequests,
+  getLeaveTypes,
 } from "../api/leave";
 
 import type {
   LeaveBalance,
   LeaveRequestCreate,
   LeaveRequestListItem,
+  LeaveTypeOption,
 } from "../types/leave";
-
-type LeaveTypeOption = {
-  id: number;
-  code: string;
-  name: string;
-};
 
 export default function LeavePage() {
   const userId = 3;
@@ -24,12 +20,13 @@ export default function LeavePage() {
 
   const [balance, setBalance] = useState<LeaveBalance | null>(null);
   const [leaveRequests, setLeaveRequests] = useState<LeaveRequestListItem[]>([]);
+  const [leaveTypes, setLeaveTypes] = useState<LeaveTypeOption[]>([]);
 
   const [isLoading, setIsLoading] = useState(true);
   const [errorMessage, setErrorMessage] = useState("");
   const [successMessage, setSuccessMessage] = useState("");
 
-  const [leaveTypeId, setLeaveTypeId] = useState<number>(23);
+  const [leaveTypeId, setLeaveTypeId] = useState<number | null>(null);
   const [startDate, setStartDate] = useState("");
   const [endDate, setEndDate] = useState("");
   const [days, setDays] = useState(1);
@@ -38,44 +35,22 @@ export default function LeavePage() {
   const [approver1, setApprover1] = useState<number>(1);
   const [approver2, setApprover2] = useState<number>(2);
 
-  const leaveTypes: LeaveTypeOption[] = [
-    {
-      id: 23,
-      code: "ANNUAL",
-      name: "연차",
-    },
-    {
-      id: 24,
-      code: "AM_HALF",
-      name: "오전 반차",
-    },
-    {
-      id: 25,
-      code: "PM_HALF",
-      name: "오후 반차",
-    },
-    {
-      id: 26,
-      code: "SICK",
-      name: "병가",
-    },
-    {
-      id: 27,
-      code: "OTHER",
-      name: "기타",
-    },
-  ];
-
   useEffect(() => {
     const loadInitialData = async () => {
       try {
-        const [balanceData, requestData] = await Promise.all([
+        const [balanceData, requestData, leaveTypeData] = await Promise.all([
           getLeaveBalance(userId, year),
           getLeaveRequests(userId),
+          getLeaveTypes(),
         ]);
 
         setBalance(balanceData);
         setLeaveRequests(requestData);
+        setLeaveTypes(leaveTypeData);
+
+        if (leaveTypeData.length > 0) {
+          setLeaveTypeId(leaveTypeData[0].id);
+        }
       } catch {
         setErrorMessage("연차 정보를 불러오지 못했습니다.");
       } finally {
@@ -93,6 +68,11 @@ export default function LeavePage() {
 
     setErrorMessage("");
     setSuccessMessage("");
+
+    if (leaveTypeId === null) {
+      setErrorMessage("휴가 유형을 선택해주세요.");
+      return;
+    }
 
     if (approver1 === approver2) {
       setErrorMessage("1차 결재자와 2차 결재자는 다르게 선택해주세요.");
@@ -182,19 +162,27 @@ export default function LeavePage() {
             <span>휴가 유형</span>
 
             <select
-              value={leaveTypeId}
+              value={leaveTypeId ?? ""}
               onChange={(event) =>
-                setLeaveTypeId(Number(event.target.value))
+                setLeaveTypeId(
+                  event.target.value ? Number(event.target.value) : null
+                )
               }
+              disabled={isLoading || leaveTypes.length === 0}
+              required
             >
-              {leaveTypes.map((type) => (
-                <option
-                  key={type.id}
-                  value={type.id}
-                >
-                  {type.name}
-                </option>
-              ))}
+              {leaveTypes.length === 0 ? (
+                <option value="">휴가 유형 불러오는 중...</option>
+              ) : (
+                leaveTypes.map((type) => (
+                  <option
+                    key={type.id}
+                    value={type.id}
+                  >
+                    {type.name}
+                  </option>
+                ))
+              )}
             </select>
           </label>
 

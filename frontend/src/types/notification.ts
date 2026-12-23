@@ -1,0 +1,34 @@
+export type NotificationItem = {
+  id: number;
+  recipient_id: number;
+  sender_id: number | null;
+  notification_type: string;
+  notification_type_name: string;
+  title: string;
+  message: string;
+  entity_type: string;
+  entity_id: number;
+  is_read: boolean;
+  read_at: string | null;
+  created_at: string;
+};
+
+export type NotificationListParams = {
+  // TODO: JWT CurrentUser 연동 전 임시 파라미터
+  recipient_id: number;
+  unread_only?: boolean;
+  limit?: number;
+};
+
+export type NotificationReadResponse = {
+  id: number;
+  recipient_id: number;
+  is_read: boolean;
+  read_at: string | null;
+};
+
+export type NotificationReadAllResponse = {
+  recipient_id: number;
+  updated_count: number;
+  read_at: string;
+};

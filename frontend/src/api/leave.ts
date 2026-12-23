@@ -4,7 +4,16 @@ import type {
   LeaveRequestCreate,
   LeaveRequestResponse,
   LeaveRequestListItem,
+  LeaveTypeOption,
 } from "../types/leave";
+
+export async function getLeaveTypes(): Promise<LeaveTypeOption[]> {
+  const response = await apiClient.get<LeaveTypeOption[]>(
+    "/api/common-codes/LEAVE_TYPE"
+  );
+
+  return response.data;
+}
 
 export async function createLeaveRequest(
   payload: LeaveRequestCreate

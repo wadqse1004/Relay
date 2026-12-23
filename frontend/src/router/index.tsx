@@ -8,6 +8,7 @@ import DashboardPage from "../pages/DashboardPage";
 import LoginPage from "../pages/LoginPage";
 import LeavePage from "../pages/LeavePage";
 import ApprovalInboxPage from "../pages/ApprovalInboxPage";
+import IssuesPage from "../pages/IssuesPage";
 
 const isAuthenticated = () => {
   return Boolean(localStorage.getItem("access_token"));
@@ -37,6 +38,10 @@ export const router = createBrowserRouter([
       {
         path: "/approvals",
         element: <ApprovalInboxPage />,
+      },
+      {
+        path: "/issues",
+        element: <IssuesPage />,
       },
     ],
   },

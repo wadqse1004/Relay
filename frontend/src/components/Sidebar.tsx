@@ -39,6 +39,11 @@ export default function Sidebar() {
               결재함
             </NavLink>
           </li>
+          <li>
+            <NavLink to="/issues">
+              이슈 관리
+            </NavLink>
+          </li>
         </ul>
       </nav>
     </aside>
