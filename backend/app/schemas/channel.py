@@ -26,6 +26,7 @@ class ChannelResponse(BaseModel):
     is_member: bool
     my_role: str | None
     last_read_message_id: int | None = None
+    unread_count: int = 0
     created_by: int | None
     created_at: datetime
     updated_at: datetime

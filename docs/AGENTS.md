@@ -58,6 +58,8 @@ Database:
 - Preserve same-channel referential integrity for chat messages (`parent_message_id`) and read pointers (`last_read_message_id`) at both service and PostgreSQL composite-FK levels.
 - Keep chat read pointers (`PATCH /api/channels/{channel_id}/read`) monotonic by `(created_at, id)` and auto-archive channels when the last active member leaves to prevent managerless channels.
 - Never render user-authored chat messages as raw HTML; guard Enter-to-send against active IME composition and guard channel switches against stale async responses.
+- Share one JWT-authenticated Socket.IO connection across Notification (`user:{user_id}`) and Chat (`channel:{channel_id}`); enforce active channel membership on `chat:channel:join`, evict all user sessions on leave/kick after commit, and re-verify active membership/token expiry right before emitting `chat:message:new`.
+- Deduplicate realtime chat messages by `message.id` across REST responses, Socket events, and reconnect `after_id` recovery (using an overlap window to tolerate MVCC commit ordering), and keep PostgreSQL as the source of truth for channel `unread_count`.
 
 ## Database Rules
 
@@ -97,4 +99,4 @@ Do not introduce these unless explicitly requested:
 - Kafka
 - Docker (production deployment stack)
 - Kubernetes
-- Raw WebSocket chat server (Socket.IO is used only for realtime notifications)
+- Raw WebSocket chat server (Socket.IO is used for realtime notifications and realtime chat)

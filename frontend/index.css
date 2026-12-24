@@ -2530,6 +2530,100 @@ a {
   color: var(--text-secondary);
 }
 
+/* Realtime Chat Status, Unread Badge, Floating New Messages Pill */
+
+.chat-sidebar-title-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.chat-connection-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  color: var(--text-secondary);
+  line-height: 1.2;
+}
+
+.chat-connection-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--text-secondary);
+}
+
+.chat-connection-status.connected .chat-connection-dot {
+  background: #16a34a;
+}
+
+.chat-connection-status.connecting .chat-connection-dot,
+.chat-connection-status.reconnecting .chat-connection-dot {
+  background: #d97706;
+}
+
+.chat-connection-status.disconnected .chat-connection-dot {
+  background: #94a3b8;
+}
+
+.chat-unread-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 19px;
+  height: 19px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: #ef4444;
+  color: #ffffff;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+  flex-shrink: 0;
+}
+
+.chat-banner-notice {
+  margin: 10px 16px 0;
+  padding: 8px 12px;
+  border-radius: 8px;
+  border: 1px solid rgba(245, 158, 11, 0.4);
+  background: rgba(245, 158, 11, 0.12);
+  color: var(--text-primary);
+  font-size: 12px;
+}
+
+.chat-message-list-wrapper {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.chat-new-messages-pill {
+  position: absolute;
+  left: 50%;
+  bottom: 14px;
+  transform: translateX(-50%);
+  padding: 7px 14px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--accent-color);
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 600;
+  box-shadow: 0 6px 18px rgba(15, 23, 42, 0.25);
+  cursor: pointer;
+  z-index: 5;
+}
+
+.chat-new-messages-pill:hover {
+  filter: brightness(1.06);
+}
+
 @media (max-width: 960px) {
   .chat-page {
     flex-direction: column;

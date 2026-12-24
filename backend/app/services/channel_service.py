@@ -4,6 +4,10 @@ from fastapi import HTTPException, status
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.core.socketio_server import (
+    emit_chat_read_updated_after_commit,
+    remove_user_from_channel_rooms_after_commit,
+)
 from app.models.channel import Channel
 from app.models.channel_member import ChannelMember
 from app.repositories import channel_repository, message_repository
@@ -30,6 +34,7 @@ def _serialize_channel(
     is_member: bool,
     my_role: str | None,
     last_read_message_id: int | None = None,
+    unread_count: int = 0,
 ) -> dict:
     return {
         "id": channel.id,
@@ -44,6 +49,7 @@ def _serialize_channel(
         "is_member": is_member,
         "my_role": my_role,
         "last_read_message_id": last_read_message_id,
+        "unread_count": unread_count,
         "created_by": channel.created_by,
         "created_at": channel.created_at,
         "updated_at": channel.updated_at,
@@ -233,6 +239,7 @@ def get_channels(
             is_member=my_member_id is not None,
             my_role=my_role,
             last_read_message_id=last_read_message_id,
+            unread_count=int(unread_count or 0),
         )
         for (
             channel,
@@ -242,6 +249,7 @@ def get_channels(
             my_member_id,
             my_role,
             last_read_message_id,
+            unread_count,
         ) in rows
     ]
 
@@ -270,6 +278,13 @@ def get_channel(
         )
 
     member_count = channel_repository.count_active_members(db, channel_id)
+    unread_count = (
+        channel_repository.count_unread_messages_for_member(
+            db, channel_id, viewer_id
+        )
+        if membership is not None
+        else 0
+    )
     return _serialize_channel(
         channel=channel,
         channel_type=ch_type,
@@ -280,6 +295,7 @@ def get_channel(
         last_read_message_id=(
             membership[0].last_read_message_id if membership is not None else None
         ),
+        unread_count=unread_count,
     )
 
 
@@ -572,7 +588,7 @@ def remove_channel_member(
 
         db.commit()
 
-        return {
+        response = {
             "channel_id": channel_id,
             "user_id": target_user_id,
             "removed": True,
@@ -591,6 +607,10 @@ def remove_channel_member(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="채널 멤버 탈퇴/제거 중 오류가 발생했습니다.",
         )
+
+    # DB commit 이후 해당 사용자의 모든 Socket 세션에서 채널 Room 제거
+    remove_user_from_channel_rooms_after_commit(channel_id, target_user_id)
+    return response
 
 
 def update_read_position(
@@ -661,22 +681,22 @@ def update_read_position(
             member.updated_at = now
             db.commit()
             db.refresh(member)
-            return {
+            result = {
                 "channel_id": channel_id,
                 "user_id": user_id,
                 "last_read_message_id": member.last_read_message_id,
                 "last_read_at": member.last_read_at,
                 "updated": True,
             }
-
-        db.commit()
-        return {
-            "channel_id": channel_id,
-            "user_id": user_id,
-            "last_read_message_id": member.last_read_message_id,
-            "last_read_at": member.last_read_at or now,
-            "updated": False,
-        }
+        else:
+            db.commit()
+            result = {
+                "channel_id": channel_id,
+                "user_id": user_id,
+                "last_read_message_id": member.last_read_message_id,
+                "last_read_at": member.last_read_at or now,
+                "updated": False,
+            }
 
     except HTTPException:
         db.rollback()
@@ -689,3 +709,12 @@ def update_read_position(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="읽음 위치 갱신 중 오류가 발생했습니다.",
         )
+
+    if result["updated"] and result["last_read_message_id"] is not None:
+        emit_chat_read_updated_after_commit(
+            user_id=user_id,
+            channel_id=channel_id,
+            last_read_message_id=result["last_read_message_id"],
+        )
+
+    return result

@@ -11,6 +11,18 @@ import {
   updateChannelReadPosition,
 } from "../api/chat";
 import { getIssueUsers } from "../api/issue";
+import {
+  connectSharedSocket,
+  getSocketConnectionStatus,
+  joinChatChannel,
+  leaveChatChannel,
+  onChatChannelRemoved,
+  onChatMessage,
+  onChatReadUpdated,
+  onChatUnreadUpdated,
+  onSocketReconnect,
+  onSocketStatusChange,
+} from "../api/socket";
 import ChannelBrowseModal from "../components/chat/ChannelBrowseModal";
 import ChannelCreateModal from "../components/chat/ChannelCreateModal";
 import ChannelHeader from "../components/chat/ChannelHeader";
@@ -22,12 +34,19 @@ import { useAuth } from "../hooks/useAuth";
 import type {
   ChannelItem,
   ChannelMemberItem,
+  ChatChannelRemovedEvent,
+  ChatReadUpdatedEvent,
+  ChatUnreadUpdatedEvent,
   MessageItem,
+  SocketConnectionStatus,
 } from "../types/chat";
 import type { IssueUserOption } from "../types/issue";
 import { mergeUniqueMessages } from "../utils/chatMessages";
 
 const MESSAGE_PAGE_LIMIT = 30;
+// PostgreSQL MVCC 동시 트랜잭션의 미세한 커밋 역전(id 역순 커밋)을 보완하기 위한 재연결 겹침 조회 구간
+const RECONNECT_OVERLAP_COUNT = 5;
+const MAX_RECOVERY_PAGES = 20;
 
 function extractErrorMessage(error: unknown, fallback: string): string {
   if (axios.isAxiosError(error)) {
@@ -39,10 +58,15 @@ function extractErrorMessage(error: unknown, fallback: string): string {
   return fallback;
 }
 
+function isDocumentVisible(): boolean {
+  return typeof document === "undefined" || document.visibilityState === "visible";
+}
+
 export default function ChatPage() {
-  const { user } = useAuth();
+  const { user, accessToken } = useAuth();
   const currentUserId = user?.id ?? null;
 
+  const [loadedForUserId, setLoadedForUserId] = useState<number | null>(null);
   const [channels, setChannels] = useState<ChannelItem[]>([]);
   const [allUsers, setAllUsers] = useState<IssueUserOption[]>([]);
   const [selectedChannelId, setSelectedChannelId] = useState<number | null>(
@@ -62,17 +86,31 @@ export default function ChatPage() {
   const [isLoadingOlder, setIsLoadingOlder] = useState(false);
   const [messagesError, setMessagesError] = useState("");
   const [channelActionError, setChannelActionError] = useState("");
+  const [channelNotice, setChannelNotice] = useState("");
   const [isLeavingChannel, setIsLeavingChannel] = useState(false);
 
   const [isMemberPanelOpen, setIsMemberPanelOpen] = useState(false);
   const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
   const [isBrowseModalOpen, setIsBrowseModalOpen] = useState(false);
   const [scrollToBottomTrigger, setScrollToBottomTrigger] = useState(0);
+  const [pendingNewCount, setPendingNewCount] = useState(0);
+  const [connectionStatus, setConnectionStatus] =
+    useState<SocketConnectionStatus>(() => getSocketConnectionStatus());
 
-  // 채널 전환 시 이전 채널의 지연 응답이 현재 채널 상태를 덮어쓰지 않도록 epoch 관리
+  // 채널 전환 시 이전 채널의 지연 응답 및 지연 Socket 이벤트가 현재 채널을 덮어쓰지 않도록 epoch 관리
   const channelEpochRef = useRef(0);
   const activeChannelIdRef = useRef<number | null>(null);
+  const loadedChannelIdRef = useRef<number | null>(null);
   const lastSyncedReadMapRef = useRef<Map<number, number>>(new Map());
+  const seenUnreadMessageIdsRef = useRef<Set<number>>(new Set());
+  const messagesRef = useRef<MessageItem[]>([]);
+  const channelsRef = useRef<ChannelItem[]>([]);
+  const isNearBottomRef = useRef(true);
+  const bufferedSocketMessagesRef = useRef<{
+    epoch: number;
+    channelId: number;
+    items: MessageItem[];
+  }>({ epoch: 0, channelId: -1, items: [] });
 
   const syncReadPosition = useCallback(
     async (channelId: number, latestMessageId: number, epoch: number) => {
@@ -100,9 +138,26 @@ export default function ChatPage() {
         );
         setSelectedChannel((prev) =>
           prev && prev.id === channelId
-            ? { ...prev, last_read_message_id: result.last_read_message_id }
+            ? {
+                ...prev,
+                last_read_message_id: result.last_read_message_id,
+                unread_count: 0,
+              }
             : prev
         );
+        setChannels((prev) => {
+          const next = prev.map((c) =>
+            c.id === channelId
+              ? {
+                  ...c,
+                  last_read_message_id: result.last_read_message_id,
+                  unread_count: 0,
+                }
+              : c
+          );
+          channelsRef.current = next;
+          return next;
+        });
       } catch {
         // 읽음 위치 API 실패 시 채팅 화면 동작을 중단하지 않으며 재시도 가능하도록 롤백
         if (lastSyncedReadMapRef.current.get(channelId) === latestMessageId) {
@@ -113,49 +168,86 @@ export default function ChatPage() {
     []
   );
 
-  const loadJoinedChannels = useCallback(async (preferredId?: number | null) => {
-    try {
-      const joined = await getChannels({
-        joined_only: true,
-        include_archived: true,
-      });
+  const loadJoinedChannels = useCallback(
+    async (preferredId?: number | null): Promise<ChannelItem[]> => {
+      try {
+        const joined = await getChannels({
+          joined_only: true,
+          include_archived: true,
+        });
 
-      for (const ch of joined) {
-        if (ch.last_read_message_id !== null) {
-          const existing = lastSyncedReadMapRef.current.get(ch.id) ?? 0;
-          if (ch.last_read_message_id > existing) {
-            lastSyncedReadMapRef.current.set(ch.id, ch.last_read_message_id);
+        for (const ch of joined) {
+          if (ch.last_read_message_id !== null) {
+            const existing = lastSyncedReadMapRef.current.get(ch.id) ?? 0;
+            if (ch.last_read_message_id > existing) {
+              lastSyncedReadMapRef.current.set(ch.id, ch.last_read_message_id);
+            }
           }
         }
+
+        channelsRef.current = joined;
+        setChannels(joined);
+        setChannelsError("");
+
+        setSelectedChannelId((current) => {
+          if (preferredId !== undefined) {
+            return preferredId;
+          }
+          if (current !== null && joined.some((c) => c.id === current)) {
+            return current;
+          }
+          return joined.length > 0 ? joined[0].id : null;
+        });
+
+        return joined;
+      } catch (error) {
+        setChannelsError(
+          extractErrorMessage(error, "채널 목록을 불러오지 못했습니다.")
+        );
+        return [];
+      } finally {
+        setIsLoadingChannels(false);
       }
+    },
+    []
+  );
 
-      setChannels(joined);
-      setChannelsError("");
-
-      setSelectedChannelId((current) => {
-        if (preferredId !== undefined) {
-          return preferredId;
-        }
-        if (current !== null && joined.some((c) => c.id === current)) {
-          return current;
-        }
-        return joined.length > 0 ? joined[0].id : null;
-      });
-    } catch (error) {
-      setChannelsError(
-        extractErrorMessage(error, "채널 목록을 불러오지 못했습니다.")
-      );
-    } finally {
-      setIsLoadingChannels(false);
+  const markActiveLatestReadIfVisible = useCallback(() => {
+    const channelId = activeChannelIdRef.current;
+    if (
+      channelId === null ||
+      loadedChannelIdRef.current !== channelId ||
+      !isDocumentVisible() ||
+      !isNearBottomRef.current
+    ) {
+      return;
     }
-  }, []);
 
+    const currentMessages = messagesRef.current;
+    if (currentMessages.length === 0) {
+      return;
+    }
+
+    const latest = currentMessages[currentMessages.length - 1];
+    setPendingNewCount(0);
+    setChannels((prev) => {
+      const next = prev.map((c) =>
+        c.id === channelId ? { ...c, unread_count: 0 } : c
+      );
+      channelsRef.current = next;
+      return next;
+    });
+    void syncReadPosition(channelId, latest.id, channelEpochRef.current);
+  }, [syncReadPosition]);
+
+  // 초기 채널 목록 및 사용자 목록 로드 (계정 전환 시 이전 사용자 상태 완전 격리)
   useEffect(() => {
     if (currentUserId === null) {
       return;
     }
 
     let cancelled = false;
+    const targetUserId = currentUserId;
 
     const init = async () => {
       try {
@@ -168,15 +260,21 @@ export default function ChatPage() {
           return;
         }
 
+        lastSyncedReadMapRef.current = new Map();
+        seenUnreadMessageIdsRef.current = new Set();
+
         for (const ch of joined) {
           if (ch.last_read_message_id !== null) {
             lastSyncedReadMapRef.current.set(ch.id, ch.last_read_message_id);
           }
         }
 
+        channelsRef.current = joined;
+        setLoadedForUserId(targetUserId);
         setChannels(joined);
         setAllUsers(userList.filter((u) => u.is_active));
         setChannelsError("");
+        setChannelNotice("");
         setSelectedChannelId((prev) => {
           if (prev !== null && joined.some((c) => c.id === prev)) {
             return prev;
@@ -185,6 +283,7 @@ export default function ChatPage() {
         });
       } catch (error) {
         if (!cancelled) {
+          setLoadedForUserId(targetUserId);
           setChannelsError(
             extractErrorMessage(error, "채팅 초기 정보를 불러오지 못했습니다.")
           );
@@ -200,13 +299,21 @@ export default function ChatPage() {
 
     return () => {
       cancelled = true;
+      channelsRef.current = [];
+      messagesRef.current = [];
+      loadedChannelIdRef.current = null;
+      lastSyncedReadMapRef.current.clear();
+      seenUnreadMessageIdsRef.current.clear();
     };
   }, [currentUserId]);
 
+  // 선택 채널 REST 로드 및 Socket.IO Channel Room 참여/이탈
   useEffect(() => {
-    if (selectedChannelId === null) {
+    if (selectedChannelId === null || currentUserId === null) {
       channelEpochRef.current += 1;
       activeChannelIdRef.current = null;
+      loadedChannelIdRef.current = null;
+      messagesRef.current = [];
       return;
     }
 
@@ -214,6 +321,17 @@ export default function ChatPage() {
     const epoch = channelEpochRef.current;
     const targetChannelId = selectedChannelId;
     activeChannelIdRef.current = targetChannelId;
+    loadedChannelIdRef.current = null;
+    messagesRef.current = [];
+    isNearBottomRef.current = true;
+    bufferedSocketMessagesRef.current = {
+      epoch,
+      channelId: targetChannelId,
+      items: [],
+    };
+
+    // 채널 Room 참여 (Socket 연결 중이라면 connect 직후 자동 재전송)
+    void joinChatChannel(targetChannelId);
 
     const loadBundle = async () => {
       try {
@@ -230,21 +348,49 @@ export default function ChatPage() {
           return;
         }
 
-        setSelectedChannel(detail);
-        setChannels((prev) =>
-          prev.map((c) => (c.id === detail.id ? detail : c))
-        );
+        // 초기 REST 조회 도중 도착한 실시간 Socket 이벤트를 유실 없이 병합
+        const buffered =
+          bufferedSocketMessagesRef.current.epoch === epoch &&
+          bufferedSocketMessagesRef.current.channelId === targetChannelId
+            ? bufferedSocketMessagesRef.current.items
+            : [];
+        bufferedSocketMessagesRef.current.items = [];
+
+        const mergedMessages = mergeUniqueMessages(messagePage.items, buffered);
+        for (const msg of mergedMessages) {
+          seenUnreadMessageIdsRef.current.add(msg.id);
+        }
+
+        const tabVisible = isDocumentVisible();
+        const detailForState: ChannelItem =
+          tabVisible && detail.is_member && mergedMessages.length > 0
+            ? { ...detail, unread_count: 0 }
+            : detail;
+
+        messagesRef.current = mergedMessages;
+        loadedChannelIdRef.current = targetChannelId;
+
+        setSelectedChannel(detailForState);
+        setChannels((prev) => {
+          const next = prev.map((c) =>
+            c.id === detailForState.id ? detailForState : c
+          );
+          channelsRef.current = next;
+          return next;
+        });
         setMembers(memberList);
-        setMessages(mergeUniqueMessages([], messagePage.items));
+        setMessages(mergedMessages);
         setNextCursor(messagePage.next_cursor);
         setHasMore(messagePage.has_more);
+        setPendingNewCount(0);
         setMessagesError("");
         setChannelActionError("");
         setLoadedChannelId(targetChannelId);
         setScrollToBottomTrigger((prev) => prev + 1);
 
         if (detail.last_read_message_id !== null) {
-          const existing = lastSyncedReadMapRef.current.get(targetChannelId) ?? 0;
+          const existing =
+            lastSyncedReadMapRef.current.get(targetChannelId) ?? 0;
           if (detail.last_read_message_id > existing) {
             lastSyncedReadMapRef.current.set(
               targetChannelId,
@@ -253,8 +399,8 @@ export default function ChatPage() {
           }
         }
 
-        if (messagePage.items.length > 0 && detail.is_member) {
-          const latestMsg = messagePage.items[messagePage.items.length - 1];
+        if (mergedMessages.length > 0 && detail.is_member && tabVisible) {
+          const latestMsg = mergedMessages[mergedMessages.length - 1];
           void syncReadPosition(targetChannelId, latestMsg.id, epoch);
         }
       } catch (error) {
@@ -264,10 +410,13 @@ export default function ChatPage() {
         ) {
           return;
         }
+        messagesRef.current = [];
+        loadedChannelIdRef.current = targetChannelId;
         setMessages([]);
         setMembers([]);
         setNextCursor(null);
         setHasMore(false);
+        setPendingNewCount(0);
         setMessagesError(
           extractErrorMessage(error, "채널 정보를 불러오지 못했습니다.")
         );
@@ -276,14 +425,385 @@ export default function ChatPage() {
     };
 
     void loadBundle();
-  }, [selectedChannelId, syncReadPosition]);
+
+    return () => {
+      leaveChatChannel(targetChannelId);
+    };
+  }, [selectedChannelId, currentUserId, syncReadPosition]);
+
+  // 브라우저 탭 활성화 시 현재 보고 있는 채널이 최하단이라면 읽음 위치 갱신
+  useEffect(() => {
+    const handleVisibilityChange = () => {
+      if (isDocumentVisible()) {
+        markActiveLatestReadIfVisible();
+      }
+    };
+
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+    return () => {
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+    };
+  }, [markActiveLatestReadIfVisible]);
+
+  // 공유 Socket.IO 연결 구독 및 실시간 채팅 이벤트 / 재연결 복구 처리
+  useEffect(() => {
+    if (currentUserId === null || !accessToken) {
+      return;
+    }
+
+    let isDisposed = false;
+    connectSharedSocket(currentUserId, accessToken);
+
+    const unsubscribeStatus = onSocketStatusChange((status) => {
+      if (!isDisposed) {
+        setConnectionStatus(status);
+      }
+    });
+
+    const handleIncomingChatMessage = (incoming: MessageItem) => {
+      if (isDisposed) {
+        return;
+      }
+
+      const activeId = activeChannelIdRef.current;
+      if (activeId === null || incoming.channel_id !== activeId) {
+        return;
+      }
+
+      seenUnreadMessageIdsRef.current.add(incoming.id);
+
+      // 초기 REST 번들 응답 대기 중에 도착한 이벤트는 버퍼링 후 병합
+      if (loadedChannelIdRef.current !== activeId) {
+        if (
+          bufferedSocketMessagesRef.current.epoch === channelEpochRef.current &&
+          bufferedSocketMessagesRef.current.channelId === activeId
+        ) {
+          bufferedSocketMessagesRef.current.items.push(incoming);
+        }
+        return;
+      }
+
+      const alreadyKnown = messagesRef.current.some(
+        (item) => item.id === incoming.id
+      );
+
+      setMessages((prev) => {
+        const next = mergeUniqueMessages(prev, [incoming]);
+        messagesRef.current = next;
+        return next;
+      });
+
+      if (alreadyKnown) {
+        return;
+      }
+
+      const isOwnMessage = incoming.sender_id === currentUserId;
+      const tabVisible = isDocumentVisible();
+      const nearBottom = isNearBottomRef.current;
+
+      if (isOwnMessage) {
+        if (nearBottom) {
+          setScrollToBottomTrigger((prev) => prev + 1);
+        }
+        void syncReadPosition(activeId, incoming.id, channelEpochRef.current);
+        return;
+      }
+
+      if (tabVisible && nearBottom) {
+        setScrollToBottomTrigger((prev) => prev + 1);
+        setChannels((prev) => {
+          const next = prev.map((c) =>
+            c.id === activeId ? { ...c, unread_count: 0 } : c
+          );
+          channelsRef.current = next;
+          return next;
+        });
+        void syncReadPosition(activeId, incoming.id, channelEpochRef.current);
+      } else {
+        if (!nearBottom) {
+          setPendingNewCount((prev) => prev + 1);
+        }
+        setChannels((prev) => {
+          const next = prev.map((c) =>
+            c.id === activeId ? { ...c, unread_count: c.unread_count + 1 } : c
+          );
+          channelsRef.current = next;
+          return next;
+        });
+      }
+    };
+
+    const handleUnreadUpdated = (event: ChatUnreadUpdatedEvent) => {
+      if (isDisposed || event.sender_id === currentUserId) {
+        return;
+      }
+
+      if (seenUnreadMessageIdsRef.current.has(event.message_id)) {
+        return;
+      }
+
+      const tabVisible = isDocumentVisible();
+      if (
+        event.channel_id === activeChannelIdRef.current &&
+        tabVisible &&
+        isNearBottomRef.current
+      ) {
+        seenUnreadMessageIdsRef.current.add(event.message_id);
+        return;
+      }
+
+      seenUnreadMessageIdsRef.current.add(event.message_id);
+
+      const existsInSidebar = channelsRef.current.some(
+        (c) => c.id === event.channel_id
+      );
+      if (existsInSidebar) {
+        setChannels((prev) => {
+          const next = prev.map((c) =>
+            c.id === event.channel_id
+              ? { ...c, unread_count: c.unread_count + 1 }
+              : c
+          );
+          channelsRef.current = next;
+          return next;
+        });
+      } else {
+        // 신규 초대된 채널의 첫 메시지인 경우 서버 기준 채널 목록/미읽음 동기화
+        void loadJoinedChannels();
+      }
+    };
+
+    const handleChannelRemoved = (event: ChatChannelRemovedEvent) => {
+      if (isDisposed || event.user_id !== currentUserId) {
+        return;
+      }
+
+      leaveChatChannel(event.channel_id);
+
+      if (event.channel_id === activeChannelIdRef.current) {
+        channelEpochRef.current += 1;
+        activeChannelIdRef.current = null;
+        loadedChannelIdRef.current = null;
+        messagesRef.current = [];
+        setIsMemberPanelOpen(false);
+        setSelectedChannel(null);
+        setMessages([]);
+        setMembers([]);
+        setPendingNewCount(0);
+        setChannelNotice(
+          "채널 멤버십이 종료되어 해당 채널의 실시간 연결이 해제되었습니다."
+        );
+        void loadJoinedChannels(undefined);
+      } else {
+        void loadJoinedChannels(activeChannelIdRef.current);
+      }
+    };
+
+    const handleReadUpdated = (event: ChatReadUpdatedEvent) => {
+      if (isDisposed || event.user_id !== currentUserId) {
+        return;
+      }
+
+      const prevSynced = lastSyncedReadMapRef.current.get(event.channel_id) ?? 0;
+      if (event.last_read_message_id > prevSynced) {
+        lastSyncedReadMapRef.current.set(
+          event.channel_id,
+          event.last_read_message_id
+        );
+      }
+
+      // 다른 브라우저 탭에서 읽음 처리된 경우 서버 기준 최신 unread_count 동기화
+      void getChannel(event.channel_id)
+        .then((updatedChannel) => {
+          if (isDisposed) {
+            return;
+          }
+          setChannels((prev) => {
+            const next = prev.map((c) =>
+              c.id === updatedChannel.id ? updatedChannel : c
+            );
+            channelsRef.current = next;
+            return next;
+          });
+          setSelectedChannel((prev) =>
+            prev && prev.id === updatedChannel.id ? updatedChannel : prev
+          );
+        })
+        .catch(() => {
+          // 일시 오류 시 다음 동기화에서 복구
+        });
+    };
+
+    const handleSocketReconnect = () => {
+      if (isDisposed) {
+        return;
+      }
+
+      const recover = async () => {
+        // 1. 서버(PostgreSQL) 기준 전체 채널 목록 및 unread_count 재동기화
+        await loadJoinedChannels();
+
+        const targetChannelId = activeChannelIdRef.current;
+        if (isDisposed || targetChannelId === null) {
+          return;
+        }
+
+        const epoch = channelEpochRef.current;
+
+        // 2. 현재 채널 멤버십 재검증 및 Room 재참여
+        const joinAck = await joinChatChannel(targetChannelId);
+        if (
+          isDisposed ||
+          epoch !== channelEpochRef.current ||
+          activeChannelIdRef.current !== targetChannelId
+        ) {
+          return;
+        }
+
+        if (!joinAck.ok && joinAck.code !== "TIMEOUT") {
+          setChannelNotice(
+            joinAck.error ||
+              "채널 접근 권한이 변경되어 실시간 연결이 해제되었습니다."
+          );
+          await loadJoinedChannels(undefined);
+          return;
+        }
+
+        // 3. 오프라인 중 누락 메시지 복구 (겹침 구간 after_id 순차 페이지네이션)
+        try {
+          const existingMsgs = messagesRef.current;
+          const existingIds = new Set(existingMsgs.map((m) => m.id));
+          let recovered: MessageItem[] = [];
+
+          if (existingMsgs.length <= RECONNECT_OVERLAP_COUNT) {
+            const page = await getChannelMessages(targetChannelId, {
+              limit: MESSAGE_PAGE_LIMIT,
+            });
+            recovered = page.items;
+          } else {
+            let cursorId =
+              existingMsgs[existingMsgs.length - 1 - RECONNECT_OVERLAP_COUNT].id;
+
+            for (let pageIdx = 0; pageIdx < MAX_RECOVERY_PAGES; pageIdx += 1) {
+              const page = await getChannelMessages(targetChannelId, {
+                limit: MESSAGE_PAGE_LIMIT,
+                after_id: cursorId,
+              });
+
+              if (
+                isDisposed ||
+                epoch !== channelEpochRef.current ||
+                activeChannelIdRef.current !== targetChannelId
+              ) {
+                return;
+              }
+
+              recovered = mergeUniqueMessages(recovered, page.items);
+
+              if (
+                !page.has_more ||
+                page.next_cursor === null ||
+                page.next_cursor === cursorId
+              ) {
+                break;
+              }
+              cursorId = page.next_cursor;
+            }
+          }
+
+          if (
+            isDisposed ||
+            epoch !== channelEpochRef.current ||
+            activeChannelIdRef.current !== targetChannelId
+          ) {
+            return;
+          }
+
+          const newlyArrived = recovered.filter((m) => !existingIds.has(m.id));
+          for (const msg of recovered) {
+            seenUnreadMessageIdsRef.current.add(msg.id);
+          }
+
+          setMessages((prev) => {
+            const next = mergeUniqueMessages(prev, recovered);
+            messagesRef.current = next;
+            return next;
+          });
+
+          if (newlyArrived.length > 0) {
+            const tabVisible = isDocumentVisible();
+            const nearBottom = isNearBottomRef.current;
+
+            if (tabVisible && nearBottom) {
+              setScrollToBottomTrigger((prev) => prev + 1);
+              const latestRecovered = newlyArrived[newlyArrived.length - 1];
+              setChannels((prev) => {
+                const next = prev.map((c) =>
+                  c.id === targetChannelId ? { ...c, unread_count: 0 } : c
+                );
+                channelsRef.current = next;
+                return next;
+              });
+              void syncReadPosition(targetChannelId, latestRecovered.id, epoch);
+            } else if (!nearBottom) {
+              const othersCount = newlyArrived.filter(
+                (m) => m.sender_id !== currentUserId
+              ).length;
+              if (othersCount > 0) {
+                setPendingNewCount((prev) => prev + othersCount);
+              }
+            }
+          }
+        } catch {
+          // 복구 실패 시 기존 REST 목록은 유지하고 다음 재연결/전환 시 재시도
+        }
+      };
+
+      void recover();
+    };
+
+    const unsubscribeMessage = onChatMessage(handleIncomingChatMessage);
+    const unsubscribeUnread = onChatUnreadUpdated(handleUnreadUpdated);
+    const unsubscribeRemoved = onChatChannelRemoved(handleChannelRemoved);
+    const unsubscribeRead = onChatReadUpdated(handleReadUpdated);
+    const unsubscribeReconnect = onSocketReconnect(handleSocketReconnect);
+
+    return () => {
+      isDisposed = true;
+      unsubscribeStatus();
+      unsubscribeMessage();
+      unsubscribeUnread();
+      unsubscribeRemoved();
+      unsubscribeRead();
+      unsubscribeReconnect();
+    };
+  }, [currentUserId, accessToken, loadJoinedChannels, syncReadPosition]);
 
   const handleSelectChannel = (channelId: number) => {
     if (channelId === selectedChannelId) {
       return;
     }
+    setChannelNotice("");
+    setPendingNewCount(0);
     setSelectedChannelId(channelId);
   };
+
+  const handleNearBottomChange = useCallback(
+    (nearBottom: boolean) => {
+      isNearBottomRef.current = nearBottom;
+      if (nearBottom) {
+        markActiveLatestReadIfVisible();
+      }
+    },
+    [markActiveLatestReadIfVisible]
+  );
+
+  const handleJumpToLatest = useCallback(() => {
+    isNearBottomRef.current = true;
+    setPendingNewCount(0);
+    setScrollToBottomTrigger((prev) => prev + 1);
+    markActiveLatestReadIfVisible();
+  }, [markActiveLatestReadIfVisible]);
 
   const handleLoadOlderMessages = async () => {
     if (
@@ -313,7 +833,11 @@ export default function ChatPage() {
         return;
       }
 
-      setMessages((prev) => mergeUniqueMessages(prev, olderPage.items));
+      setMessages((prev) => {
+        const next = mergeUniqueMessages(prev, olderPage.items);
+        messagesRef.current = next;
+        return next;
+      });
       setNextCursor(olderPage.next_cursor);
       setHasMore(olderPage.has_more);
     } catch (error) {
@@ -348,7 +872,13 @@ export default function ChatPage() {
         return;
       }
 
-      setMessages((prev) => mergeUniqueMessages(prev, [created]));
+      seenUnreadMessageIdsRef.current.add(created.id);
+      setMessages((prev) => {
+        const next = mergeUniqueMessages(prev, [created]);
+        messagesRef.current = next;
+        return next;
+      });
+      setPendingNewCount(0);
       setScrollToBottomTrigger((prev) => prev + 1);
       void syncReadPosition(targetChannelId, created.id, epoch);
     } catch (error) {
@@ -361,16 +891,19 @@ export default function ChatPage() {
 
   const handleChannelCreated = async (created: ChannelItem) => {
     setIsCreateModalOpen(false);
+    setChannelNotice("");
     await loadJoinedChannels(created.id);
   };
 
   const handleJoinedFromBrowse = async (channelId: number) => {
     setIsBrowseModalOpen(false);
+    setChannelNotice("");
     await loadJoinedChannels(channelId);
   };
 
   const handleSelectFromBrowse = (channelId: number) => {
     setIsBrowseModalOpen(false);
+    setChannelNotice("");
     setSelectedChannelId(channelId);
   };
 
@@ -413,10 +946,13 @@ export default function ChatPage() {
 
     try {
       await removeChannelMember(selectedChannelId, currentUserId);
+      leaveChatChannel(selectedChannelId);
       setIsMemberPanelOpen(false);
       setSelectedChannel(null);
+      messagesRef.current = [];
       setMessages([]);
       setMembers([]);
+      setPendingNewCount(0);
       await loadJoinedChannels(undefined);
     } catch (error) {
       setChannelActionError(
@@ -428,24 +964,40 @@ export default function ChatPage() {
   };
 
   const handleLeftFromMemberPanel = async () => {
+    if (selectedChannelId !== null) {
+      leaveChatChannel(selectedChannelId);
+    }
     setIsMemberPanelOpen(false);
     setSelectedChannel(null);
+    messagesRef.current = [];
     setMessages([]);
     setMembers([]);
+    setPendingNewCount(0);
     await loadJoinedChannels(undefined);
   };
 
-  const isLoadingChannelData =
-    selectedChannelId !== null && loadedChannelId !== selectedChannelId;
-  const visibleMessages = isLoadingChannelData ? [] : messages;
-  const visibleMembers = isLoadingChannelData ? [] : members;
-  const visibleHasMore = isLoadingChannelData ? false : hasMore;
-  const visibleMessagesError = isLoadingChannelData ? "" : messagesError;
+  const isStaleUserData =
+    currentUserId === null || loadedForUserId !== currentUserId;
+  const effectiveChannels = isStaleUserData ? [] : channels;
+  const effectiveSelectedChannelId = isStaleUserData ? null : selectedChannelId;
 
-  const activeChannel =
-    selectedChannel && selectedChannel.id === selectedChannelId
+  const isLoadingChannelData =
+    effectiveSelectedChannelId !== null &&
+    loadedChannelId !== effectiveSelectedChannelId;
+  const visibleMessages =
+    isStaleUserData || isLoadingChannelData ? [] : messages;
+  const visibleMembers = isStaleUserData || isLoadingChannelData ? [] : members;
+  const visibleHasMore =
+    isStaleUserData || isLoadingChannelData ? false : hasMore;
+  const visibleMessagesError =
+    isStaleUserData || isLoadingChannelData ? "" : messagesError;
+
+  const activeChannel = isStaleUserData
+    ? null
+    : selectedChannel && selectedChannel.id === effectiveSelectedChannelId
       ? selectedChannel
-      : channels.find((c) => c.id === selectedChannelId) ?? null;
+      : effectiveChannels.find((c) => c.id === effectiveSelectedChannelId) ??
+        null;
 
   const composerDisabled =
     !activeChannel || activeChannel.is_archived || !activeChannel.is_member;
@@ -458,16 +1010,23 @@ export default function ChatPage() {
   return (
     <div className="chat-page">
       <ChannelSidebar
-        channels={channels}
-        selectedChannelId={selectedChannelId}
-        isLoading={isLoadingChannels}
+        channels={effectiveChannels}
+        selectedChannelId={effectiveSelectedChannelId}
+        isLoading={isLoadingChannels || isStaleUserData}
         errorMessage={channelsError}
+        connectionStatus={connectionStatus}
         onSelectChannel={handleSelectChannel}
         onOpenCreateModal={() => setIsCreateModalOpen(true)}
         onOpenBrowseModal={() => setIsBrowseModalOpen(true)}
       />
 
       <section className="chat-main-area" aria-label="채팅 대화 영역">
+        {channelNotice && (
+          <div className="chat-banner-notice" role="status">
+            {channelNotice}
+          </div>
+        )}
+
         {!activeChannel ? (
           <div className="chat-empty-workspace">
             <h2>채팅 채널을 선택하세요</h2>
@@ -520,7 +1079,10 @@ export default function ChatPage() {
                   hasMore={visibleHasMore}
                   errorMessage={visibleMessagesError}
                   scrollToBottomTrigger={scrollToBottomTrigger}
+                  pendingNewCount={pendingNewCount}
                   onLoadOlder={handleLoadOlderMessages}
+                  onNearBottomChange={handleNearBottomChange}
+                  onJumpToLatest={handleJumpToLatest}
                 />
 
                 <MessageComposer

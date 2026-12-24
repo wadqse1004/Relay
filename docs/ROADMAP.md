@@ -372,9 +372,20 @@
 - [x] 채널 로드 및 메시지 전송 시 중복/역행 방지 읽음 위치 자동 갱신 연동 및 실패 격리
 - [x] Light / Dark Mode 스타일·반응형 레이아웃·Modal Escape 접근성 적용 및 Backend(30/30)·Frontend(22/22)·Chat UI/MVP E2E 전체 검증 완료
 
+## Day 24 — Realtime Chat with Socket.IO
+
+- [x] 기존 Socket.IO 서버 확장: 채널 Room(`channel:{channel_id}`) 추가 및 `chat:channel:join`, `chat:channel:leave`, `chat:message:new`, `chat:unread:updated`, `chat:channel:removed`, `chat:read:updated` 이벤트 구현
+- [x] 채널 Room 접근 제어: JWT 세션·활성 사용자·활성 채널·활성 멤버십 검증 (공개 채널 미참여자 및 비공개 채널 비멤버 모두 차단)
+- [x] 멤버 탈퇴/강퇴 커밋 후 해당 사용자의 모든 Socket 세션에서 채널 Room 제거 및 `chat:message:new` emit 직전 DB 기반 활성 멤버십/토큰 만료 재검증(경쟁 조건 유출 방어)
+- [x] `POST /api/channels/{channel_id}/messages` 단일 DB `commit()` 이후 best-effort `chat:message:new` / `chat:unread:updated` emit 적용 (rollback 시 emit 0건, emit 실패 시 DB 메시지 보존)
+- [x] 채널별 PostgreSQL 기준 `unread_count` 단일 SQL 서브쿼리 조회 추가 (N+1 방지, 본인 작성 메시지 제외, 다중 탭 `chat:read:updated` 동기화)
+- [x] 프론트엔드 공유 JWT Socket.IO 싱글톤(`frontend/src/api/socket.ts`) 확장: `NotificationBell`과 `ChatPage` 간 단일 연결 공유, StrictMode/HMR 중복 리스너 방지, 로그아웃/계정 전환 상태 정리
+- [x] `ChatPage` / `ChannelSidebar` / `MessageList` 실시간 연동: `message.id` 중복 제거, 초기 REST vs Socket 경쟁 버퍼링, 스마트 스크롤(이전 메시지 열람 중 강제 스크롤 방지 및 새 메시지 배너), 비활성 탭/스크롤 상단 시 조기 읽음 방지, 연결 상태 표시
+- [x] Socket 재연결 시 채널 Room 재검증, 겹침 구간(`5`건) 기반 `after_id` 순차 복구 및 서버 `unread_count` 재동기화 구현
+- [x] Backend Socket.IO Chat 테스트(`backend/tests/test_socketio_chat.py`, 37/37), Frontend 실시간 단위 테스트(`ChatPage.test.tsx`, 28/28), 3-브라우저 Realtime Chat E2E(`tests/e2e/test_realtime_chat_e2e.py`) 및 기존 Chat UI/MVP E2E 회귀 검증 완료
+
 ## Backlog (Post-MVP)
 
-- [ ] Day 24: Socket.IO 실시간 채팅 (채널별 Room, commit 후 emit, 재연결 `after_id` 복구, 채널별 미읽음 건수)
 - [ ] Day 25: 메시지 수정/삭제, 스레드(`parent_message_id`), 리액션(`message_reactions`)
 - [ ] `/users` 임직원 관리 CRUD
 - [ ] `/departments` 부서 관리 CRUD

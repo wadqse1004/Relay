@@ -17,9 +17,41 @@ export type ChannelItem = {
   is_member: boolean;
   my_role: ChannelRole | null;
   last_read_message_id: number | null;
+  unread_count: number;
   created_by: number | null;
   created_at: string;
   updated_at: string;
+};
+
+export type SocketConnectionStatus =
+  | "disconnected"
+  | "connecting"
+  | "connected"
+  | "reconnecting";
+
+export type ChatChannelJoinAck = {
+  ok: boolean;
+  channel_id?: number;
+  error?: string;
+  code?: string;
+};
+
+export type ChatUnreadUpdatedEvent = {
+  channel_id: number;
+  message_id: number;
+  sender_id: number;
+  created_at: string;
+};
+
+export type ChatChannelRemovedEvent = {
+  channel_id: number;
+  user_id: number;
+};
+
+export type ChatReadUpdatedEvent = {
+  channel_id: number;
+  user_id: number;
+  last_read_message_id: number;
 };
 
 export type ChannelCreateRequest = {

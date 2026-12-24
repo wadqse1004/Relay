@@ -1,13 +1,21 @@
-import type { ChannelItem } from "../../types/chat";
+import type { ChannelItem, SocketConnectionStatus } from "../../types/chat";
 
 type ChannelSidebarProps = {
   channels: ChannelItem[];
   selectedChannelId: number | null;
   isLoading: boolean;
   errorMessage: string;
+  connectionStatus?: SocketConnectionStatus;
   onSelectChannel: (channelId: number) => void;
   onOpenCreateModal: () => void;
   onOpenBrowseModal: () => void;
+};
+
+const CONNECTION_STATUS_LABELS: Record<SocketConnectionStatus, string> = {
+  connected: "실시간 연결됨",
+  connecting: "실시간 연결 중...",
+  reconnecting: "재연결 중...",
+  disconnected: "오프라인 · REST 모드",
 };
 
 export default function ChannelSidebar({
@@ -15,6 +23,7 @@ export default function ChannelSidebar({
   selectedChannelId,
   isLoading,
   errorMessage,
+  connectionStatus = "disconnected",
   onSelectChannel,
   onOpenCreateModal,
   onOpenBrowseModal,
@@ -22,7 +31,18 @@ export default function ChannelSidebar({
   return (
     <aside className="chat-channel-sidebar" aria-label="참여 중인 채널 목록">
       <div className="chat-sidebar-header">
-        <h2>채널</h2>
+        <div className="chat-sidebar-title-group">
+          <h2>채널</h2>
+          <span
+            className={`chat-connection-status ${connectionStatus}`}
+            role="status"
+            aria-live="polite"
+            title={CONNECTION_STATUS_LABELS[connectionStatus]}
+          >
+            <span className="chat-connection-dot" aria-hidden="true" />
+            <span>{CONNECTION_STATUS_LABELS[connectionStatus]}</span>
+          </span>
+        </div>
         <div className="chat-sidebar-actions">
           <button
             type="button"
@@ -62,6 +82,8 @@ export default function ChannelSidebar({
             {channels.map((channel) => {
               const isSelected = channel.id === selectedChannelId;
               const isPrivate = channel.channel_type === "PRIVATE";
+              const unreadCount = channel.unread_count ?? 0;
+              const unreadLabel = unreadCount > 99 ? "99+" : String(unreadCount);
 
               return (
                 <li key={channel.id}>
@@ -79,6 +101,14 @@ export default function ChannelSidebar({
                     </span>
                     {channel.is_archived && (
                       <span className="chat-badge archived">보관</span>
+                    )}
+                    {unreadCount > 0 && (
+                      <span
+                        className="chat-unread-badge"
+                        aria-label={`미읽음 ${unreadCount}건`}
+                      >
+                        {unreadLabel}
+                      </span>
                     )}
                     <span className="chat-channel-member-count">
                       {channel.member_count}

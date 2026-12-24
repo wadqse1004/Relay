@@ -1,4 +1,4 @@
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import and_, case, func, or_, select, tuple_
 from sqlalchemy.orm import Session, aliased
 
 from app.models.channel import Channel
@@ -6,6 +6,7 @@ from app.models.channel_member import ChannelMember
 from app.models.code_group import CodeGroup
 from app.models.common_code import CommonCode
 from app.models.department import Department
+from app.models.message import Message
 from app.models.user import User
 
 
@@ -154,6 +155,60 @@ def count_active_members(
     return int(db.scalar(stmt) or 0)
 
 
+def find_active_member_user_ids(
+    db: Session,
+    channel_id: int,
+) -> list[int]:
+    """
+    활성 채널 + 활성 멤버십 + 활성 사용자 조건을 모두 만족하는
+    수신 권한자 user_id 목록을 조회한다.
+    """
+    stmt = (
+        select(ChannelMember.user_id)
+        .join(Channel, Channel.id == ChannelMember.channel_id)
+        .join(User, User.id == ChannelMember.user_id)
+        .where(
+            Channel.id == channel_id,
+            Channel.is_active.is_(True),
+            ChannelMember.is_active.is_(True),
+            User.is_active.is_(True),
+        )
+    )
+    return [int(uid) for uid in db.scalars(stmt).all()]
+
+
+def count_unread_messages_for_member(
+    db: Session,
+    channel_id: int,
+    viewer_id: int,
+) -> int:
+    member_stmt = select(ChannelMember).where(
+        ChannelMember.channel_id == channel_id,
+        ChannelMember.user_id == viewer_id,
+        ChannelMember.is_active.is_(True),
+    )
+    member = db.scalar(member_stmt)
+    if member is None:
+        return 0
+
+    stmt = select(func.count(Message.id)).where(
+        Message.channel_id == channel_id,
+        Message.is_active.is_(True),
+        Message.is_deleted.is_(False),
+        Message.sender_id != viewer_id,
+    )
+
+    if member.last_read_message_id is not None:
+        last_read_msg = db.get(Message, member.last_read_message_id)
+        if last_read_msg is not None and last_read_msg.channel_id == channel_id:
+            stmt = stmt.where(
+                tuple_(Message.created_at, Message.id)
+                > (last_read_msg.created_at, last_read_msg.id)
+            )
+
+    return int(db.scalar(stmt) or 0)
+
+
 def find_active_member_with_role(
     db: Session,
     channel_id: int,
@@ -221,6 +276,8 @@ def find_visible_channels(
     type_code = aliased(CommonCode)
     my_member = aliased(ChannelMember)
     my_role_code = aliased(CommonCode)
+    last_read_msg = aliased(Message)
+    unread_msg = aliased(Message)
 
     member_count_subq = (
         select(
@@ -232,6 +289,28 @@ def find_visible_channels(
         .subquery()
     )
 
+    unread_count_subq = (
+        select(func.count(unread_msg.id))
+        .where(
+            unread_msg.channel_id == Channel.id,
+            unread_msg.is_active.is_(True),
+            unread_msg.is_deleted.is_(False),
+            unread_msg.sender_id != viewer_id,
+            or_(
+                my_member.last_read_message_id.is_(None),
+                tuple_(unread_msg.created_at, unread_msg.id)
+                > tuple_(last_read_msg.created_at, last_read_msg.id),
+            ),
+        )
+        .correlate(Channel, my_member, last_read_msg)
+        .scalar_subquery()
+    )
+
+    unread_count_col = case(
+        (my_member.id.is_(None), 0),
+        else_=func.coalesce(unread_count_subq, 0),
+    ).label("unread_count")
+
     stmt = (
         select(
             Channel,
@@ -241,6 +320,7 @@ def find_visible_channels(
             my_member.id.label("my_member_id"),
             my_role_code.code.label("my_role"),
             my_member.last_read_message_id.label("last_read_message_id"),
+            unread_count_col,
         )
         .join(type_code, type_code.id == Channel.channel_type_id)
         .outerjoin(
@@ -258,6 +338,10 @@ def find_visible_channels(
         .outerjoin(
             my_role_code,
             my_role_code.id == my_member.role_id,
+        )
+        .outerjoin(
+            last_read_msg,
+            last_read_msg.id == my_member.last_read_message_id,
         )
         .where(Channel.is_active.is_(True))
     )

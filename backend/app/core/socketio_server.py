@@ -9,6 +9,7 @@ from socketio.exceptions import ConnectionRefusedError
 from app.core.auth import AuthError, authenticate_access_token
 from app.core.config import settings
 from app.core.database import SessionLocal
+from app.repositories import channel_repository, user_repository
 
 logger = logging.getLogger("relay.socketio")
 if not logger.handlers:
@@ -20,6 +21,12 @@ if not logger.handlers:
     logger.setLevel(logging.INFO)
 
 NOTIFICATION_NEW_EVENT = "notification:new"
+CHAT_CHANNEL_JOIN_EVENT = "chat:channel:join"
+CHAT_CHANNEL_LEAVE_EVENT = "chat:channel:leave"
+CHAT_MESSAGE_NEW_EVENT = "chat:message:new"
+CHAT_UNREAD_UPDATED_EVENT = "chat:unread:updated"
+CHAT_CHANNEL_REMOVED_EVENT = "chat:channel:removed"
+CHAT_READ_UPDATED_EVENT = "chat:read:updated"
 
 sio = socketio.AsyncServer(
     async_mode="asgi",
@@ -29,6 +36,10 @@ sio = socketio.AsyncServer(
 
 def get_user_room(user_id: int) -> str:
     return f"user:{user_id}"
+
+
+def get_channel_room(channel_id: int) -> str:
+    return f"channel:{channel_id}"
 
 
 def _strip_bearer_prefix(raw_token: str) -> str:
@@ -61,11 +72,60 @@ def _extract_access_token(auth: object, environ: dict) -> str | None:
     return None
 
 
+def _parse_positive_int(raw_value: object) -> int | None:
+    if isinstance(raw_value, bool):
+        return None
+    if isinstance(raw_value, int):
+        return raw_value if raw_value > 0 else None
+    if isinstance(raw_value, str) and raw_value.strip().isdigit():
+        parsed = int(raw_value.strip())
+        return parsed if parsed > 0 else None
+    return None
+
+
 async def join_user_room(sid: str, user_id: int) -> str:
     room = get_user_room(user_id)
     await sio.enter_room(sid, room)
     logger.info("socket room join user_id=%s sid=%s room=%s", user_id, sid, room)
     return room
+
+
+async def _verify_active_socket_session(sid: str) -> int | None:
+    """
+    이벤트 처리 시점에 Socket 세션의 JWT 만료 여부와 사용자 활성 상태를 재검증한다.
+    만료되거나 비활성화된 세션은 즉시 disconnect한다.
+    """
+    try:
+        session = await sio.get_session(sid)
+    except Exception:
+        return None
+
+    if not isinstance(session, dict):
+        return None
+
+    user_id = _parse_positive_int(session.get("user_id"))
+    token_exp = session.get("token_exp")
+
+    if user_id is None:
+        return None
+
+    if isinstance(token_exp, (int, float)) and time.time() >= token_exp:
+        logger.info("socket disconnect expired session user_id=%s sid=%s", user_id, sid)
+        await sio.disconnect(sid)
+        return None
+
+    with SessionLocal() as db:
+        user = user_repository.find_by_id(db, user_id)
+        if user is None or not user.is_active:
+            logger.warning(
+                "socket disconnect inactive/missing user user_id=%s sid=%s",
+                user_id,
+                sid,
+            )
+            await sio.disconnect(sid)
+            return None
+
+    return user_id
 
 
 @sio.event
@@ -112,6 +172,77 @@ async def disconnect(sid: str):
     logger.info("socket disconnect user_id=%s sid=%s", user_id, sid)
 
 
+@sio.on(CHAT_CHANNEL_JOIN_EVENT)
+async def handle_chat_channel_join(sid: str, data: object = None):
+    """
+    채널 Room 참여 시 JWT 세션, 활성 사용자, 채널 활성 여부,
+    활성 채널 멤버십(PUBLIC 미참여자 및 PRIVATE 비멤버 모두 차단)을 서버에서 검증한다.
+    """
+    user_id = await _verify_active_socket_session(sid)
+    if user_id is None:
+        return {"ok": False, "error": "인증이 만료되었거나 유효하지 않은 사용자입니다."}
+
+    channel_id = (
+        _parse_positive_int(data.get("channel_id"))
+        if isinstance(data, dict)
+        else None
+    )
+    if channel_id is None:
+        return {"ok": False, "error": "유효한 channel_id가 필요합니다."}
+
+    with SessionLocal() as db:
+        channel_row = channel_repository.find_active_channel_with_type(
+            db, channel_id
+        )
+        if channel_row is None:
+            logger.warning(
+                "chat room join rejected: missing channel_id=%s user_id=%s sid=%s",
+                channel_id,
+                user_id,
+                sid,
+            )
+            return {"ok": False, "error": "채널을 찾을 수 없습니다."}
+
+        membership = channel_repository.find_active_member_with_role(
+            db, channel_id, user_id
+        )
+        if membership is None:
+            logger.warning(
+                "chat room join rejected: non-member channel_id=%s user_id=%s sid=%s",
+                channel_id,
+                user_id,
+                sid,
+            )
+            return {"ok": False, "error": "채널에 참여한 멤버만 입장할 수 있습니다."}
+
+    room = get_channel_room(channel_id)
+    await sio.enter_room(sid, room)
+    logger.info(
+        "chat room join user_id=%s channel_id=%s sid=%s room=%s",
+        user_id,
+        channel_id,
+        sid,
+        room,
+    )
+    return {"ok": True, "channel_id": channel_id}
+
+
+@sio.on(CHAT_CHANNEL_LEAVE_EVENT)
+async def handle_chat_channel_leave(sid: str, data: object = None):
+    channel_id = (
+        _parse_positive_int(data.get("channel_id"))
+        if isinstance(data, dict)
+        else None
+    )
+    if channel_id is None:
+        return {"ok": False, "error": "유효한 channel_id가 필요합니다."}
+
+    room = get_channel_room(channel_id)
+    await sio.leave_room(sid, room)
+    logger.info("chat room leave channel_id=%s sid=%s room=%s", channel_id, sid, room)
+    return {"ok": True, "channel_id": channel_id}
+
+
 async def _disconnect_expired_room_sessions(room: str) -> None:
     """
     연결 유지 중 JWT가 만료된 세션은 실시간 이벤트를 수신하지 못하도록
@@ -140,6 +271,51 @@ async def _disconnect_expired_room_sessions(room: str) -> None:
             await sio.disconnect(sid)
 
 
+async def _prune_unauthorized_channel_room_sessions(
+    room: str,
+    active_member_ids: set[int],
+) -> None:
+    """
+    emit 직전 channel:{channel_id} Room 참가자 전원의 토큰 만료 여부와
+    최신 DB 기반 활성 멤버십을 재검증하여, 강퇴·탈퇴·비활성화 직후
+    leave_room과의 경쟁 조건으로 인한 메시지 유출을 원천 차단한다.
+    """
+    now = time.time()
+    participants = list(sio.manager.get_participants("/", room))
+
+    for sid, _ in participants:
+        try:
+            session = await sio.get_session(sid)
+        except Exception:
+            await sio.leave_room(sid, room)
+            continue
+
+        if not isinstance(session, dict):
+            await sio.leave_room(sid, room)
+            continue
+
+        token_exp = session.get("token_exp")
+        if isinstance(token_exp, (int, float)) and now >= token_exp:
+            logger.info(
+                "socket disconnect expired chat session user_id=%s sid=%s room=%s",
+                session.get("user_id"),
+                sid,
+                room,
+            )
+            await sio.disconnect(sid)
+            continue
+
+        user_id = _parse_positive_int(session.get("user_id"))
+        if user_id is None or user_id not in active_member_ids:
+            logger.info(
+                "chat room evict unauthorized session user_id=%s sid=%s room=%s",
+                user_id,
+                sid,
+                room,
+            )
+            await sio.leave_room(sid, room)
+
+
 async def emit_notification(recipient_id: int, payload: dict) -> None:
     room = get_user_room(recipient_id)
     await _disconnect_expired_room_sessions(room)
@@ -156,52 +332,180 @@ async def emit_notification(recipient_id: int, payload: dict) -> None:
     )
 
 
-def _log_task_exception(
-    task: asyncio.Task,
-    recipient_id: int,
-    notification_id: object,
+async def emit_chat_message(channel_id: int, message_payload: dict) -> None:
+    """
+    DB commit 이후 호출되는 채팅 메시지 실시간 전송:
+    1. PostgreSQL에서 최신 활성 멤버 목록 재조회
+    2. channel:{channel_id} Room 내 만료/권한 상실 세션 즉시 제거
+    3. channel:{channel_id} Room에 chat:message:new emit
+    4. 발신자 외 활성 멤버의 user:{user_id} Room에 최소 미읽음 갱신 이벤트 emit
+       (비공개 채널명·메시지 본문 미포함)
+    """
+    with SessionLocal() as db:
+        active_member_ids = set(
+            channel_repository.find_active_member_user_ids(db, channel_id)
+        )
+
+    channel_room = get_channel_room(channel_id)
+    await _prune_unauthorized_channel_room_sessions(
+        channel_room, active_member_ids
+    )
+    await sio.emit(
+        CHAT_MESSAGE_NEW_EVENT,
+        message_payload,
+        room=channel_room,
+    )
+    logger.info(
+        "chat message emit channel_id=%s message_id=%s room=%s",
+        channel_id,
+        message_payload.get("id"),
+        channel_room,
+    )
+
+    sender_id = message_payload.get("sender_id")
+    unread_payload = {
+        "channel_id": channel_id,
+        "message_id": message_payload.get("id"),
+        "sender_id": sender_id,
+        "created_at": message_payload.get("created_at"),
+    }
+
+    for member_user_id in active_member_ids:
+        if member_user_id == sender_id:
+            continue
+        user_room = get_user_room(member_user_id)
+        await _disconnect_expired_room_sessions(user_room)
+        await sio.emit(
+            CHAT_UNREAD_UPDATED_EVENT,
+            unread_payload,
+            room=user_room,
+        )
+
+
+async def remove_user_from_channel_rooms(
+    channel_id: int,
+    user_id: int,
 ) -> None:
+    """
+    탈퇴 또는 강퇴 완료 후 해당 사용자의 모든 Socket 세션(멀티 탭/기기)에서
+    channel:{channel_id} Room을 제거하고 사용자 Room으로 접근 해제 이벤트를 알린다.
+    """
+    user_room = get_user_room(user_id)
+    channel_room = get_channel_room(channel_id)
+
+    participants = list(sio.manager.get_participants("/", user_room))
+    for sid, _ in participants:
+        await sio.leave_room(sid, channel_room)
+        logger.info(
+            "chat room removed on membership revocation user_id=%s channel_id=%s sid=%s",
+            user_id,
+            channel_id,
+            sid,
+        )
+
+    await _disconnect_expired_room_sessions(user_room)
+    await sio.emit(
+        CHAT_CHANNEL_REMOVED_EVENT,
+        {
+            "channel_id": channel_id,
+            "user_id": user_id,
+        },
+        room=user_room,
+    )
+
+
+async def emit_chat_read_updated(
+    user_id: int,
+    channel_id: int,
+    last_read_message_id: int,
+) -> None:
+    user_room = get_user_room(user_id)
+    await _disconnect_expired_room_sessions(user_room)
+    await sio.emit(
+        CHAT_READ_UPDATED_EVENT,
+        {
+            "channel_id": channel_id,
+            "last_read_message_id": last_read_message_id,
+        },
+        room=user_room,
+    )
+
+
+def _log_task_exception(task: asyncio.Task, label: str) -> None:
     try:
         exc = task.exception()
     except asyncio.CancelledError:
         return
     if exc is not None:
-        logger.warning(
-            "notification emit failed recipient_id=%s notification_id=%s error=%s",
-            recipient_id,
-            notification_id,
-            repr(exc),
-        )
+        logger.warning("%s failed error=%s", label, repr(exc))
+
+
+def _dispatch_async_best_effort(coro_fn, *args, label: str) -> None:
+    """
+    DB commit 완료 이후에만 호출하는 best-effort 비동기 이벤트 전송기.
+    전송 실패 시 로그만 남기고 예외를 전파하지 않아 커밋된 DB 트랜잭션을 보호한다.
+    """
+    try:
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            loop = None
+
+        if loop is not None:
+            task = loop.create_task(coro_fn(*args))
+            task.add_done_callback(lambda t, lbl=label: _log_task_exception(t, lbl))
+        else:
+            anyio.from_thread.run(coro_fn, *args)
+    except Exception as exc:
+        logger.warning("%s failed error=%s", label, repr(exc))
 
 
 def emit_notifications_after_commit(payloads: list[dict]) -> None:
-    """
-    DB commit 완료 이후에만 호출하는 best-effort 실시간 전송 함수.
-    emit 실패 시 로그만 남기고 예외를 전파하지 않는다.
-    """
     for payload in payloads:
         recipient_id = payload["recipient_id"]
         notification_id = payload.get("id")
+        _dispatch_async_best_effort(
+            emit_notification,
+            recipient_id,
+            payload,
+            label=f"notification emit recipient_id={recipient_id} notification_id={notification_id}",
+        )
 
-        try:
-            try:
-                loop = asyncio.get_running_loop()
-            except RuntimeError:
-                loop = None
 
-            if loop is not None:
-                task = loop.create_task(emit_notification(recipient_id, payload))
-                task.add_done_callback(
-                    lambda t, rid=recipient_id, nid=notification_id: _log_task_exception(
-                        t, rid, nid
-                    )
-                )
-            else:
-                anyio.from_thread.run(emit_notification, recipient_id, payload)
-        except Exception as exc:
-            logger.warning(
-                "notification emit failed recipient_id=%s notification_id=%s error=%s",
-                recipient_id,
-                notification_id,
-                repr(exc),
-            )
+def emit_chat_message_after_commit(
+    channel_id: int,
+    message_payload: dict,
+) -> None:
+    message_id = message_payload.get("id")
+    _dispatch_async_best_effort(
+        emit_chat_message,
+        channel_id,
+        message_payload,
+        label=f"chat message emit channel_id={channel_id} message_id={message_id}",
+    )
+
+
+def remove_user_from_channel_rooms_after_commit(
+    channel_id: int,
+    user_id: int,
+) -> None:
+    _dispatch_async_best_effort(
+        remove_user_from_channel_rooms,
+        channel_id,
+        user_id,
+        label=f"chat room remove channel_id={channel_id} user_id={user_id}",
+    )
+
+
+def emit_chat_read_updated_after_commit(
+    user_id: int,
+    channel_id: int,
+    last_read_message_id: int,
+) -> None:
+    _dispatch_async_best_effort(
+        emit_chat_read_updated,
+        user_id,
+        channel_id,
+        last_read_message_id,
+        label=f"chat read emit user_id={user_id} channel_id={channel_id}",
+    )

@@ -3,6 +3,7 @@ from datetime import datetime
 from fastapi import HTTPException, status
 from sqlalchemy.orm import Session
 
+from app.core.socketio_server import emit_chat_message_after_commit
 from app.models.message import Message
 from app.repositories import channel_repository, message_repository
 from app.schemas.message import MessageCreate
@@ -28,6 +29,33 @@ def _serialize_message_row(row) -> dict:
         "deleted_at": message.deleted_at,
         "created_at": message.created_at,
         "updated_at": message.updated_at,
+    }
+
+
+def build_message_event_payload(serialized: dict) -> dict:
+    return {
+        "id": serialized["id"],
+        "channel_id": serialized["channel_id"],
+        "sender_id": serialized["sender_id"],
+        "sender_name": serialized["sender_name"],
+        "sender_employee_no": serialized["sender_employee_no"],
+        "message_type": serialized["message_type"],
+        "content": serialized["content"],
+        "parent_message_id": serialized["parent_message_id"],
+        "is_edited": serialized["is_edited"],
+        "edited_at": (
+            serialized["edited_at"].isoformat()
+            if serialized["edited_at"] is not None
+            else None
+        ),
+        "is_deleted": serialized["is_deleted"],
+        "deleted_at": (
+            serialized["deleted_at"].isoformat()
+            if serialized["deleted_at"] is not None
+            else None
+        ),
+        "created_at": serialized["created_at"].isoformat(),
+        "updated_at": serialized["updated_at"].isoformat(),
     }
 
 
@@ -159,7 +187,8 @@ def create_message(
                 detail="생성된 메시지를 조회할 수 없습니다.",
             )
 
-        return _serialize_message_row(row)
+        response_data = _serialize_message_row(row)
+        event_payload = build_message_event_payload(response_data)
 
     except HTTPException:
         db.rollback()
@@ -172,6 +201,10 @@ def create_message(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="메시지 등록 처리 중 오류가 발생했습니다.",
         )
+
+    # DB Transaction commit 완료 이후 best-effort 실시간 전송 (실패해도 rollback 금지)
+    emit_chat_message_after_commit(channel_id, event_payload)
+    return response_data
 
 
 def get_messages(
