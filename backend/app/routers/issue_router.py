@@ -11,6 +11,7 @@ from app.schemas.issue import (
     IssueDetailResponse,
     IssueHistoryResponse,
     IssueListResponse,
+    IssueUpdate,
 )
 from app.services import issue_service
 
@@ -87,6 +88,33 @@ def get_issue(
     )
 
 
+@router.patch(
+    "/{issue_id}",
+    response_model=IssueDetailResponse,
+)
+def update_issue(
+    issue_id: int,
+    request: IssueUpdate,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    if (
+        request.actor_id is not None
+        and request.actor_id != current_user.id
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="타인 명의로 이슈를 수정할 수 없습니다.",
+        )
+
+    return issue_service.update_issue(
+        db=db,
+        issue_id=issue_id,
+        actor_id=current_user.id,
+        request=request,
+    )
+
+
 @router.post(
     "/{issue_id}/comments",
     response_model=IssueCommentResponse,
@@ -121,12 +149,13 @@ def create_issue_comment(
 )
 def get_issue_comments(
     issue_id: int,
-    _: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     return issue_service.get_issue_comments(
         db=db,
         issue_id=issue_id,
+        viewer_id=current_user.id,
     )
 
 

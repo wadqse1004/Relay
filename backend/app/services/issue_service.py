@@ -4,13 +4,24 @@ from uuid import uuid4
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
+from app.core import permissions
 from app.core.socketio_server import emit_notifications_after_commit
 from app.models.issue import Issue
 from app.models.issue_comment import IssueComment
 from app.models.issue_history import IssueHistory
 from app.repositories import issue_repository
-from app.schemas.issue import IssueCommentCreate, IssueCreate
+from app.schemas.issue import IssueCommentCreate, IssueCreate, IssueUpdate
 from app.services import mention_service, notification_service
+
+
+ALLOWED_STATUS_TRANSITIONS: dict[str, set[str]] = {
+    "OPEN": {"IN_PROGRESS", "HOLD", "CLOSED"},
+    "IN_PROGRESS": {"OPEN", "IN_REVIEW", "RESOLVED", "HOLD"},
+    "IN_REVIEW": {"IN_PROGRESS", "RESOLVED", "HOLD"},
+    "RESOLVED": {"CLOSED", "IN_PROGRESS", "OPEN"},
+    "HOLD": {"OPEN", "IN_PROGRESS", "CLOSED"},
+    "CLOSED": {"OPEN"},
+}
 
 
 def _normalize_code(value: str) -> str:
@@ -288,6 +299,244 @@ def get_issue(
     return _serialize_issue_detail_row(row)
 
 
+def update_issue(
+    db: Session,
+    issue_id: int,
+    actor_id: int,
+    request: IssueUpdate,
+) -> dict:
+    try:
+        roles = permissions.get_user_role_codes(db, actor_id)
+        if not permissions.can_manage_issue(roles):
+            raise HTTPException(
+                status_code=403,
+                detail="이슈 수정 권한이 없습니다.",
+            )
+
+        issue = issue_repository.find_active_issue_model_for_update(
+            db=db,
+            issue_id=issue_id,
+        )
+
+        if issue is None:
+            raise HTTPException(
+                status_code=404,
+                detail="이슈를 찾을 수 없습니다.",
+            )
+
+        fields_set = request.model_fields_set
+        now = datetime.now()
+        histories_to_add: list[IssueHistory] = []
+        has_changes = False
+
+        # 1. 상태 변경 검증 및 처리
+        if "status" in fields_set:
+            if request.status is None:
+                raise HTTPException(
+                    status_code=400,
+                    detail="이슈 상태 코드는 비워둘 수 없습니다.",
+                )
+
+            normalized_status = _normalize_code(request.status)
+            new_status_code_obj = issue_repository.find_common_code(
+                db=db,
+                group_code="ISSUE_STATUS",
+                code=normalized_status,
+            )
+
+            if new_status_code_obj is None:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"유효하지 않은 이슈 상태 코드입니다: {request.status}",
+                )
+
+            current_status_obj = issue_repository.find_common_code_by_id(
+                db=db,
+                code_id=issue.status_id,
+            )
+            current_status_code = (
+                current_status_obj.code if current_status_obj is not None else ""
+            )
+            current_status_name = (
+                current_status_obj.name if current_status_obj is not None else current_status_code
+            )
+
+            if new_status_code_obj.id != issue.status_id:
+                allowed_targets = ALLOWED_STATUS_TRANSITIONS.get(
+                    current_status_code,
+                    set(),
+                )
+                if new_status_code_obj.code not in allowed_targets:
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"허용되지 않는 상태 전이입니다: {current_status_code} → {new_status_code_obj.code}",
+                    )
+
+                if (
+                    current_status_code == "CLOSED"
+                    and new_status_code_obj.code == "OPEN"
+                    and not permissions.can_reopen_closed_issue(roles)
+                ):
+                    raise HTTPException(
+                        status_code=403,
+                        detail="종료(CLOSED) 상태의 이슈는 관리자만 재오픈할 수 있습니다.",
+                    )
+
+                issue.status_id = new_status_code_obj.id
+
+                if new_status_code_obj.code == "RESOLVED":
+                    issue.resolved_at = now
+                    issue.closed_at = None
+                elif new_status_code_obj.code == "CLOSED":
+                    issue.closed_at = now
+                elif (
+                    current_status_code in {"RESOLVED", "CLOSED"}
+                    and new_status_code_obj.code in {"OPEN", "IN_PROGRESS"}
+                ):
+                    issue.resolved_at = None
+                    issue.closed_at = None
+
+                histories_to_add.append(
+                    IssueHistory(
+                        issue_id=issue.id,
+                        actor_id=actor_id,
+                        action_type="STATUS_CHANGE",
+                        field_name="status",
+                        old_value=current_status_code,
+                        new_value=new_status_code_obj.code,
+                        comment=f"상태 변경 ({current_status_name} → {new_status_code_obj.name})",
+                        created_at=now,
+                    )
+                )
+                has_changes = True
+
+        # 2. 담당자 배정 및 배정 해제 검증 및 처리
+        if "assignee_id" in fields_set:
+            new_assignee_id = request.assignee_id
+            new_assignee_label = "미배정"
+
+            if new_assignee_id is not None:
+                new_assignee = issue_repository.find_user_by_id(
+                    db=db,
+                    user_id=new_assignee_id,
+                )
+                if new_assignee is None:
+                    raise HTTPException(
+                        status_code=400,
+                        detail="유효하지 않거나 비활성화된 담당자입니다.",
+                    )
+                new_assignee_label = new_assignee.name
+
+            if new_assignee_id != issue.assignee_id:
+                old_assignee_label = "미배정"
+                if issue.assignee_id is not None:
+                    old_assignee = issue_repository.find_user_any_by_id(
+                        db=db,
+                        user_id=issue.assignee_id,
+                    )
+                    old_assignee_label = (
+                        old_assignee.name
+                        if old_assignee is not None
+                        else str(issue.assignee_id)
+                    )
+
+                issue.assignee_id = new_assignee_id
+                histories_to_add.append(
+                    IssueHistory(
+                        issue_id=issue.id,
+                        actor_id=actor_id,
+                        action_type="ASSIGN",
+                        field_name="assignee_id",
+                        old_value=old_assignee_label,
+                        new_value=new_assignee_label,
+                        comment=f"담당자 변경 ({old_assignee_label} → {new_assignee_label})",
+                        created_at=now,
+                    )
+                )
+                has_changes = True
+
+        # 3. 우선순위 변경 검증 및 처리
+        if "priority" in fields_set:
+            if request.priority is None:
+                raise HTTPException(
+                    status_code=400,
+                    detail="우선순위 코드는 비워둘 수 없습니다.",
+                )
+
+            normalized_priority = _normalize_code(request.priority)
+            new_priority_obj = issue_repository.find_common_code(
+                db=db,
+                group_code="ISSUE_PRIORITY",
+                code=normalized_priority,
+            )
+
+            if new_priority_obj is None:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"유효하지 않은 우선순위 코드입니다: {request.priority}",
+                )
+
+            if new_priority_obj.id != issue.priority_id:
+                current_priority_obj = issue_repository.find_common_code_by_id(
+                    db=db,
+                    code_id=issue.priority_id,
+                )
+                current_priority_code = (
+                    current_priority_obj.code
+                    if current_priority_obj is not None
+                    else ""
+                )
+                current_priority_name = (
+                    current_priority_obj.name
+                    if current_priority_obj is not None
+                    else current_priority_code
+                )
+
+                issue.priority_id = new_priority_obj.id
+                histories_to_add.append(
+                    IssueHistory(
+                        issue_id=issue.id,
+                        actor_id=actor_id,
+                        action_type="PRIORITY_CHANGE",
+                        field_name="priority",
+                        old_value=current_priority_code,
+                        new_value=new_priority_obj.code,
+                        comment=f"우선순위 변경 ({current_priority_name} → {new_priority_obj.name})",
+                        created_at=now,
+                    )
+                )
+                has_changes = True
+
+        if has_changes:
+            issue.updated_by = actor_id
+            issue.updated_at = now
+            for history in histories_to_add:
+                issue_repository.add_issue_history(db, history)
+            db.commit()
+
+        row = issue_repository.find_issue_by_id(db, issue.id)
+        if row is None:
+            raise HTTPException(
+                status_code=500,
+                detail="수정된 이슈를 조회할 수 없습니다.",
+            )
+
+        return _serialize_issue_detail_row(row)
+
+    except HTTPException:
+        db.rollback()
+        raise
+
+    except Exception as e:
+        db.rollback()
+        print("UPDATE ISSUE ERROR:", repr(e))
+
+        raise HTTPException(
+            status_code=500,
+            detail="이슈 수정 처리 중 오류가 발생했습니다.",
+        )
+
+
 def _serialize_issue_comment_row(
     row,
     mentioned_user_ids: list[int] | None = None,
@@ -362,11 +611,29 @@ def create_issue_comment(
                 detail="유효하지 않은 작성자입니다.",
             )
 
+        author_roles = permissions.get_user_role_codes(db, author_id)
+
+        if request.is_internal and not permissions.can_access_internal_comments(
+            author_roles
+        ):
+            raise HTTPException(
+                status_code=403,
+                detail="내부 메모 작성 권한이 없습니다.",
+            )
+
         mentioned_user_ids = mention_service.resolve_mention_recipients(
             db=db,
             author_id=author_id,
             mentions=request.mentions,
+            allow_all=permissions.can_use_all_mention(author_roles),
         )
+
+        # 내부 메모의 멘션 알림은 내부 메모 열람 권한이 있는 사용자에게만 전달
+        if request.is_internal and mentioned_user_ids:
+            mentioned_user_ids = permissions.filter_internal_comment_recipients(
+                db=db,
+                user_ids=mentioned_user_ids,
+            )
 
         now = datetime.now()
 
@@ -443,6 +710,7 @@ def create_issue_comment(
 def get_issue_comments(
     db: Session,
     issue_id: int,
+    viewer_id: int,
 ) -> list[dict]:
     issue = issue_repository.find_active_issue_model_by_id(
         db=db,
@@ -455,9 +723,13 @@ def get_issue_comments(
             detail="이슈를 찾을 수 없습니다.",
         )
 
+    viewer_roles = permissions.get_user_role_codes(db, viewer_id)
+    include_internal = permissions.can_access_internal_comments(viewer_roles)
+
     rows = issue_repository.find_issue_comments_by_issue_id(
         db=db,
         issue_id=issue_id,
+        include_internal=include_internal,
     )
 
     return [_serialize_issue_comment_row(row) for row in rows]

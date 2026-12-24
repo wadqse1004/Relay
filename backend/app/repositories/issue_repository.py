@@ -180,6 +180,20 @@ def find_issue_histories_by_issue_id(
     return list(db.scalars(stmt).all())
 
 
+def find_common_code_by_id(
+    db: Session,
+    code_id: int,
+) -> CommonCode | None:
+    return db.get(CommonCode, code_id)
+
+
+def find_user_any_by_id(
+    db: Session,
+    user_id: int,
+) -> User | None:
+    return db.get(User, user_id)
+
+
 def find_active_issue_model_by_id(
     db: Session,
     issue_id: int,
@@ -187,6 +201,22 @@ def find_active_issue_model_by_id(
     stmt = select(Issue).where(
         Issue.id == issue_id,
         Issue.is_active.is_(True),
+    )
+
+    return db.scalar(stmt)
+
+
+def find_active_issue_model_for_update(
+    db: Session,
+    issue_id: int,
+) -> Issue | None:
+    stmt = (
+        select(Issue)
+        .where(
+            Issue.id == issue_id,
+            Issue.is_active.is_(True),
+        )
+        .with_for_update()
     )
 
     return db.scalar(stmt)
@@ -227,6 +257,7 @@ def find_issue_comment_by_id(
 def find_issue_comments_by_issue_id(
     db: Session,
     issue_id: int,
+    include_internal: bool = True,
 ):
     stmt = (
         select(
@@ -241,8 +272,12 @@ def find_issue_comments_by_issue_id(
             IssueComment.issue_id == issue_id,
             IssueComment.is_active.is_(True),
         )
-        .order_by(IssueComment.created_at.asc(), IssueComment.id.asc())
     )
+
+    if not include_internal:
+        stmt = stmt.where(IssueComment.is_internal.is_(False))
+
+    stmt = stmt.order_by(IssueComment.created_at.asc(), IssueComment.id.asc())
 
     return db.execute(stmt).all()
 

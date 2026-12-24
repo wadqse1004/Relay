@@ -51,6 +51,9 @@ Database:
 - Always derive the authenticated actor from the server-side JWT `CurrentUser` dependency (`get_current_user`) on protected APIs and from the verified JWT handshake on Socket.IO.
 - Never trust client-supplied user IDs (`user_id`, `reporter_id`, `author_id`, `approver_id`, `recipient_id`, `current_user_id`, or query string `user_id`) as authentication identity.
 - Always emit Socket.IO realtime events only after the database transaction `commit()` succeeds (best-effort; emit failures must not roll back committed DB data).
+- Separate Authentication (JWT `CurrentUser`) from Authorization (server-side role checks in `app/core/permissions.py` / Service layer); never rely on UI hiding alone.
+- Enforce `ISSUE_STATUS` transition rules and INSERT ONLY `issue_histories` recording for changed fields only.
+- Acquire PostgreSQL row locks in a consistent order (`approval_documents` → `approval_lines` → `leave_balances` with `FOR UPDATE`) during approval/leave state changes to prevent race conditions and deadlocks.
 
 ## Database Rules
 
@@ -88,6 +91,6 @@ Do not introduce these unless explicitly requested:
 
 - Redis
 - Kafka
-- Docker
+- Docker (production deployment stack)
 - Kubernetes
-- WebSocket
+- Raw WebSocket chat server (Socket.IO is used only for realtime notifications)

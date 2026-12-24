@@ -1,6 +1,7 @@
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 
+from app.core import permissions
 from app.core.auth import get_current_user
 from app.core.database import get_db
 from app.models.user import User
@@ -21,9 +22,12 @@ def get_mention_targets(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    roles = permissions.get_user_role_codes(db, current_user.id)
+
     return mention_service.search_mention_targets(
         db=db,
         q=q,
         current_user_id=current_user.id,
         limit=limit,
+        allow_all=permissions.can_use_all_mention(roles),
     )

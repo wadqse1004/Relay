@@ -3,6 +3,7 @@ import { createBrowserRouter } from "react-router-dom";
 import ProtectedRoute from "../components/ProtectedRoute";
 import MainLayout from "../layouts/MainLayout";
 import ApprovalInboxPage from "../pages/ApprovalInboxPage";
+import ComingSoonPage from "../pages/ComingSoonPage";
 import DashboardPage from "../pages/DashboardPage";
 import IssuesPage from "../pages/IssuesPage";
 import LeavePage from "../pages/LeavePage";
@@ -36,6 +37,24 @@ export const router = createBrowserRouter([
       {
         path: "/issues",
         element: <IssuesPage />,
+      },
+      {
+        path: "/users",
+        element: (
+          <ComingSoonPage
+            title="임직원 관리 (준비 중)"
+            description="임직원 관리 기능은 MVP 이후 단계(Backlog)에서 제공될 예정입니다."
+          />
+        ),
+      },
+      {
+        path: "/departments",
+        element: (
+          <ComingSoonPage
+            title="부서 관리 (준비 중)"
+            description="부서 관리 기능은 MVP 이후 단계(Backlog)에서 제공될 예정입니다."
+          />
+        ),
       },
     ],
   },

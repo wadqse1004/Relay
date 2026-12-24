@@ -3,11 +3,13 @@ import type {
   IssueApplicationOption,
   IssueCommentCreateRequest,
   IssueCommentItem,
+  IssueCommonCodeOption,
   IssueCreateRequest,
   IssueDetailResponse,
   IssueHistoryItem,
   IssueListFilters,
   IssueListItem,
+  IssueUpdateRequest,
   IssueUserOption,
 } from "../types/issue";
 
@@ -64,6 +66,28 @@ export async function getIssue(
 ): Promise<IssueDetailResponse> {
   const response = await apiClient.get<IssueDetailResponse>(
     `/api/issues/${issueId}`
+  );
+
+  return response.data;
+}
+
+export async function updateIssue(
+  issueId: number,
+  payload: IssueUpdateRequest
+): Promise<IssueDetailResponse> {
+  const response = await apiClient.patch<IssueDetailResponse>(
+    `/api/issues/${issueId}`,
+    payload
+  );
+
+  return response.data;
+}
+
+export async function getIssueCommonCodes(
+  groupCode: "ISSUE_TYPE" | "ISSUE_STATUS" | "ISSUE_PRIORITY"
+): Promise<IssueCommonCodeOption[]> {
+  const response = await apiClient.get<IssueCommonCodeOption[]>(
+    `/api/common-codes/${groupCode}`
   );
 
   return response.data;

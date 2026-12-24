@@ -20,6 +20,21 @@ export type IssuePriorityCode =
   | "HIGH"
   | "URGENT";
 
+export type IssueCommonCodeOption = {
+  id: number;
+  code: string;
+  name: string;
+  description?: string | null;
+  sort_order: number;
+  is_active: boolean;
+};
+
+export type IssueUpdateRequest = {
+  status?: IssueStatusCode;
+  priority?: IssuePriorityCode;
+  assignee_id?: number | null;
+};
+
 export type IssueCreateRequest = {
   application_id: number;
   issue_type: IssueTypeCode;

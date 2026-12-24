@@ -16,6 +16,7 @@ from app.repositories.approval_repository import (
 from app.repositories.leave_repository import (
     add_leave_request,
     find_leave_balance,
+    find_leave_balance_for_update,
     find_leave_requests_by_user,
 )
 from app.schemas.leave import LeaveRequestCreate
@@ -26,8 +27,28 @@ def create_leave_request(
     request: LeaveRequestCreate,
 ) -> LeaveRequest:
     try:
-        # 1. 연차 잔액 조회
-        balance = find_leave_balance(
+        if request.days <= 0:
+            raise HTTPException(
+                status_code=400,
+                detail="사용 일수는 0보다 커야 합니다.",
+            )
+
+        if request.end_date < request.start_date:
+            raise HTTPException(
+                status_code=400,
+                detail="종료일은 시작일 이후여야 합니다.",
+            )
+
+        if not request.approver_ids or len(set(request.approver_ids)) != len(
+            request.approver_ids
+        ):
+            raise HTTPException(
+                status_code=400,
+                detail="결재자는 중복 없이 1명 이상 지정해야 합니다.",
+            )
+
+        # 1. 연차 잔액 조회 (FOR UPDATE)
+        balance = find_leave_balance_for_update(
             db=db,
             user_id=user_id,
             year=request.start_date.year,

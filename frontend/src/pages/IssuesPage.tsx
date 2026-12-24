@@ -1,16 +1,18 @@
 import axios from "axios";
-import { useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { useSearchParams } from "react-router-dom";
 
 import {
   createIssue,
   getIssueApplications,
+  getIssueCommonCodes,
   getIssues,
   getIssueUsers,
 } from "../api/issue";
 import IssueDetailPanel from "../components/IssueDetailPanel";
 import type {
   IssueApplicationOption,
+  IssueCommonCodeOption,
   IssueCreateRequest,
   IssueListFilters,
   IssueListItem,
@@ -19,30 +21,6 @@ import type {
   IssueTypeCode,
   IssueUserOption,
 } from "../types/issue";
-
-// 공통코드 조회 API 미도입 단계이므로 백엔드 common_codes.code 값 기준 상수 정의
-const ISSUE_TYPE_OPTIONS: { code: IssueTypeCode; name: string }[] = [
-  { code: "BUG", name: "버그" },
-  { code: "IMPROVEMENT", name: "개선" },
-  { code: "FEATURE", name: "기능 요청" },
-  { code: "INQUIRY", name: "문의" },
-];
-
-const ISSUE_STATUS_OPTIONS: { code: IssueStatusCode; name: string }[] = [
-  { code: "OPEN", name: "접수" },
-  { code: "IN_PROGRESS", name: "진행중" },
-  { code: "IN_REVIEW", name: "검토중" },
-  { code: "RESOLVED", name: "해결" },
-  { code: "CLOSED", name: "종료" },
-  { code: "HOLD", name: "보류" },
-];
-
-const ISSUE_PRIORITY_OPTIONS: { code: IssuePriorityCode; name: string }[] = [
-  { code: "LOW", name: "낮음" },
-  { code: "MEDIUM", name: "보통" },
-  { code: "HIGH", name: "높음" },
-  { code: "URGENT", name: "긴급" },
-];
 
 function extractErrorMessage(
   error: unknown,
@@ -80,6 +58,15 @@ export default function IssuesPage() {
     []
   );
   const [users, setUsers] = useState<IssueUserOption[]>([]);
+  const [issueTypeOptions, setIssueTypeOptions] = useState<
+    IssueCommonCodeOption[]
+  >([]);
+  const [issueStatusOptions, setIssueStatusOptions] = useState<
+    IssueCommonCodeOption[]
+  >([]);
+  const [issuePriorityOptions, setIssuePriorityOptions] = useState<
+    IssueCommonCodeOption[]
+  >([]);
   const [issues, setIssues] = useState<IssueListItem[]>([]);
   const [searchParams, setSearchParams] = useSearchParams();
 
@@ -124,29 +111,55 @@ export default function IssuesPage() {
   );
   const [assigneeFilter, setAssigneeFilter] = useState<string>("");
 
-  const buildCurrentFilters = (): IssueListFilters => ({
-    status: statusFilter || undefined,
-    issue_type: typeFilter || undefined,
-    priority: priorityFilter || undefined,
-    assignee_id: assigneeFilter ? Number(assigneeFilter) : undefined,
-  });
+  const buildCurrentFilters = useCallback(
+    (): IssueListFilters => ({
+      status: statusFilter || undefined,
+      issue_type: typeFilter || undefined,
+      priority: priorityFilter || undefined,
+      assignee_id: assigneeFilter ? Number(assigneeFilter) : undefined,
+    }),
+    [statusFilter, typeFilter, priorityFilter, assigneeFilter]
+  );
 
   useEffect(() => {
     let cancelled = false;
 
     const loadReferenceOptions = async () => {
       try {
-        const [appList, userList] = await Promise.all([
-          getIssueApplications(),
-          getIssueUsers(),
-        ]);
+        const [appList, userList, typeCodes, statusCodes, priorityCodes] =
+          await Promise.all([
+            getIssueApplications(),
+            getIssueUsers(),
+            getIssueCommonCodes("ISSUE_TYPE"),
+            getIssueCommonCodes("ISSUE_STATUS"),
+            getIssueCommonCodes("ISSUE_PRIORITY"),
+          ]);
 
         if (!cancelled) {
           setApplications(appList);
-          setUsers(userList);
+          setUsers(userList.filter((u) => u.is_active));
+          setIssueTypeOptions(typeCodes);
+          setIssueStatusOptions(statusCodes);
+          setIssuePriorityOptions(priorityCodes);
 
           if (appList.length > 0) {
             setApplicationId((prev) => prev || String(appList[0].id));
+          }
+          if (typeCodes.length > 0) {
+            setIssueType(
+              (prev) =>
+                (typeCodes.some((c) => c.code === prev)
+                  ? prev
+                  : typeCodes[0].code) as IssueTypeCode
+            );
+          }
+          if (priorityCodes.length > 0) {
+            setPriority(
+              (prev) =>
+                (priorityCodes.some((c) => c.code === prev)
+                  ? prev
+                  : priorityCodes[0].code) as IssuePriorityCode
+            );
           }
         }
       } catch (error) {
@@ -154,7 +167,7 @@ export default function IssuesPage() {
           setOptionsErrorMessage(
             extractErrorMessage(
               error,
-              "프로그램 및 사용자 목록을 불러오지 못했습니다."
+              "프로그램, 사용자 및 공통코드 목록을 불러오지 못했습니다."
             )
           );
         }
@@ -177,12 +190,7 @@ export default function IssuesPage() {
 
     const loadIssues = async () => {
       try {
-        const data = await getIssues({
-          status: statusFilter || undefined,
-          issue_type: typeFilter || undefined,
-          priority: priorityFilter || undefined,
-          assignee_id: assigneeFilter ? Number(assigneeFilter) : undefined,
-        });
+        const data = await getIssues(buildCurrentFilters());
 
         if (!cancelled) {
           setIssues(data);
@@ -206,7 +214,7 @@ export default function IssuesPage() {
     return () => {
       cancelled = true;
     };
-  }, [statusFilter, typeFilter, priorityFilter, assigneeFilter]);
+  }, [buildCurrentFilters]);
 
   const hasActiveFilter = Boolean(
     statusFilter || typeFilter || priorityFilter || assigneeFilter
@@ -219,6 +227,18 @@ export default function IssuesPage() {
     setPriorityFilter("");
     setAssigneeFilter("");
   };
+
+  const handleIssueUpdated = useCallback(async () => {
+    try {
+      const refreshed = await getIssues(buildCurrentFilters());
+      setIssues(refreshed);
+      setListErrorMessage("");
+    } catch (error) {
+      setListErrorMessage(
+        extractErrorMessage(error, "이슈 목록을 갱신하지 못했습니다.")
+      );
+    }
+  }, [buildCurrentFilters]);
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -271,14 +291,18 @@ export default function IssuesPage() {
     }
   };
 
+  const isSelectedIssueVisibleInList =
+    selectedIssueId === null ||
+    issues.some((item) => item.id === selectedIssueId);
+
   return (
     <div className="issue-page">
       <div className="issue-page-header">
         <div>
           <h1>이슈 관리</h1>
           <p>
-            사내 프로그램 버그, 개선 및 기능 요청을 등록하고 목록을 조회할 수
-            있습니다.
+            사내 프로그램 버그, 개선 및 기능 요청을 등록하고 상태·담당자·우선순위를
+            관리할 수 있습니다.
           </p>
         </div>
       </div>
@@ -321,9 +345,10 @@ export default function IssuesPage() {
                 onChange={(event) =>
                   setIssueType(event.target.value as IssueTypeCode)
                 }
+                disabled={isLoadingOptions || issueTypeOptions.length === 0}
               >
-                {ISSUE_TYPE_OPTIONS.map((option) => (
-                  <option key={option.code} value={option.code}>
+                {issueTypeOptions.map((option) => (
+                  <option key={option.id} value={option.code}>
                     {option.name}
                   </option>
                 ))}
@@ -337,9 +362,10 @@ export default function IssuesPage() {
                 onChange={(event) =>
                   setPriority(event.target.value as IssuePriorityCode)
                 }
+                disabled={isLoadingOptions || issuePriorityOptions.length === 0}
               >
-                {ISSUE_PRIORITY_OPTIONS.map((option) => (
-                  <option key={option.code} value={option.code}>
+                {issuePriorityOptions.map((option) => (
+                  <option key={option.id} value={option.code}>
                     {option.name}
                   </option>
                 ))}
@@ -449,8 +475,8 @@ export default function IssuesPage() {
               }}
             >
               <option value="">전체</option>
-              {ISSUE_STATUS_OPTIONS.map((option) => (
-                <option key={option.code} value={option.code}>
+              {issueStatusOptions.map((option) => (
+                <option key={option.id} value={option.code}>
                   {option.name}
                 </option>
               ))}
@@ -468,8 +494,8 @@ export default function IssuesPage() {
               }}
             >
               <option value="">전체</option>
-              {ISSUE_TYPE_OPTIONS.map((option) => (
-                <option key={option.code} value={option.code}>
+              {issueTypeOptions.map((option) => (
+                <option key={option.id} value={option.code}>
                   {option.name}
                 </option>
               ))}
@@ -487,8 +513,8 @@ export default function IssuesPage() {
               }}
             >
               <option value="">전체</option>
-              {ISSUE_PRIORITY_OPTIONS.map((option) => (
-                <option key={option.code} value={option.code}>
+              {issuePriorityOptions.map((option) => (
+                <option key={option.id} value={option.code}>
                   {option.name}
                 </option>
               ))}
@@ -591,6 +617,13 @@ export default function IssuesPage() {
         <IssueDetailPanel
           key={selectedIssueId}
           issueId={selectedIssueId}
+          statusOptions={issueStatusOptions}
+          priorityOptions={issuePriorityOptions}
+          users={users}
+          excludedByCurrentFilter={
+            hasActiveFilter && !isLoadingList && !isSelectedIssueVisibleInList
+          }
+          onIssueUpdated={handleIssueUpdated}
           onClose={() => handleSelectIssue(null)}
         />
       )}

@@ -7,6 +7,7 @@ import socketio
 from socketio.exceptions import ConnectionRefusedError
 
 from app.core.auth import AuthError, authenticate_access_token
+from app.core.config import settings
 from app.core.database import SessionLocal
 
 logger = logging.getLogger("relay.socketio")
@@ -22,10 +23,7 @@ NOTIFICATION_NEW_EVENT = "notification:new"
 
 sio = socketio.AsyncServer(
     async_mode="asgi",
-    cors_allowed_origins=[
-        "http://localhost:5173",
-        "http://127.0.0.1:5173",
-    ],
+    cors_allowed_origins=settings.cors_origin_list,
 )
 
 

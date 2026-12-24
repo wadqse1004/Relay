@@ -1,38 +1,113 @@
 # Relay
 
-사내 통합 업무 플랫폼 프로젝트.
+사내 통합 업무 플랫폼 (1차 MVP 완료).
 
-## 주요 기능
+## 주요 기능 (MVP)
 
-- 연차 / 반차 신청 및 결재
-- 사내 프로그램 버그 / 개선 / 기능 요청
-- 개발자 담당 배정 및 이슈 관리
-- 사내 채널 및 메시지
-- 알림
-- 임직원 / 부서 / 권한 관리
+- **인증 / 권한**: JWT Access Token 인증(`POST /api/auth/login`, `GET /api/auth/me`), `AuthContext` / `ProtectedRoute`, 역할(`roles`, `user_roles`) 기반 서버 권한 제어
+- **연차 / 전자결재**: 연차 잔액 조회, 휴가 신청, 순차 결재함 조회, 승인/반려, PostgreSQL Row-Level Lock 기반 동시성·원자성 보장
+- **이슈 관리**: 이슈 등록, 동적 공통코드 필터/조회, `PATCH /api/issues/{issue_id}` 상태·담당자·우선순위 변경, 상태 전이 규칙 및 `issue_histories` 변경 이력, 댓글 및 내부 메모(`is_internal`)
+- **멘션 / 실시간 알림**: `USER` / `DEPARTMENT` / `ALL` 멘션 Autocomplete, JWT 인증 Socket.IO 사용자별 Room(`user:{user_id}`), 실시간 알림 Bell/Dropdown, 단건/전체 읽음, 오프라인 재연결 REST 복구, 전체 미읽음 건수(`99+`)
+- **Backlog (미구현 메뉴)**: `/users`, `/departments` (사이드바 `준비 중` 표시 및 안내 페이지 연결)
 
 ## Tech Stack
 
-### Frontend
+- **Frontend**: React 19, TypeScript, Vite, React Router, Axios, Socket.IO Client, Vitest
+- **Backend**: Python 3.13, FastAPI, SQLAlchemy 2, Pydantic, python-socketio, python-jose
+- **Database**: PostgreSQL
 
-- React
-- TypeScript
-- Vite
+## Repository Structure
 
-### Backend
+```text
+/frontend   # React + TypeScript + Vite
+/backend    # FastAPI + SQLAlchemy + Socket.IO ASGI
+/database   # PostgreSQL DDL & Seed SQL
+/tests/e2e  # Multi-browser Headless Chrome E2E tests
+/docs       # AGENTS.md, ROADMAP.md, DATABASE.md
+```
 
-- Python
-- FastAPI
+## 핵심 업무 정책 (Day 21 확정)
 
-### Database
+### 이슈 상태 전이 규칙 (`ISSUE_STATUS`)
+- `OPEN` → `IN_PROGRESS`, `HOLD`, `CLOSED`
+- `IN_PROGRESS` → `OPEN`, `IN_REVIEW`, `RESOLVED`, `HOLD`
+- `IN_REVIEW` → `IN_PROGRESS`, `RESOLVED`, `HOLD`
+- `RESOLVED` → `CLOSED`, `IN_PROGRESS`, `OPEN` (재오픈 시 `resolved_at`/`closed_at` 초기화)
+- `HOLD` → `OPEN`, `IN_PROGRESS`, `CLOSED`
+- `CLOSED` → `OPEN` (`MANAGER` / `SYSTEM_ADMIN`만 재오픈 허용, 재오픈 시 `resolved_at`/`closed_at` 초기화)
 
-- PostgreSQL
+### 역할별 권한 정책
+| 기능 | `EMPLOYEE` | `DEVELOPER` | `MANAGER` / `SYSTEM_ADMIN` |
+| --- | :---: | :---: | :---: |
+| 이슈 조회 / 등록 / 일반 댓글 | O | O | O |
+| 이슈 수정 (상태·담당자·우선순위) | X (`403`) | O (`CLOSED → OPEN` 제외) | O (전체) |
+| 내부 메모(`is_internal`) 조회·작성·멘션 수신 | X (비노출/`403`/알림 제외) | O | O |
+| `@all` 전체 멘션 | X (미노출/`403`) | X (미노출/`403`) | O |
 
-## Architecture
+### 결재 / 연차 동시성 제어
+- Lock 획득 순서 고정: `approval_documents` → `approval_lines (sequence ASC, id ASC)` → `leave_balances` (`SELECT ... FOR UPDATE`)
+- 최종 승인 시 `leave_balances` 조건부 원자 차감(`remaining_days >= days`)으로 중복 차감 및 음수 잔액 방지
 
-Monorepo
+## 로컬 개발 환경 설정 및 실행
 
-- frontend
-- backend
-- database
-- docs
+### 1. 환경변수 준비
+```bash
+cp backend/.env.example backend/.env
+cp frontend/.env.example frontend/.env
+```
+- `backend/.env` 주요 변수:
+  - `APP_ENV`: `development` 또는 `production` (`production`에서는 32자 이상 안전한 `JWT_SECRET_KEY` 필수)
+  - `DATABASE_URL`: PostgreSQL 연결 문자열
+  - `JWT_SECRET_KEY`, `JWT_ALGORITHM`, `ACCESS_TOKEN_EXPIRE_MINUTES`
+  - `CORS_ORIGINS`: 쉼표 구분 허용 Origin 목록 (FastAPI 및 Socket.IO 공통 적용)
+- `frontend/.env` 주요 변수:
+  - `VITE_API_BASE_URL`: 백엔드 REST 기본 URL (기본값 `http://127.0.0.1:8000`)
+  - `VITE_SOCKET_URL`: 선택적 Socket.IO URL 오버라이드 (미설정 시 `VITE_API_BASE_URL` 사용)
+
+### 2. PostgreSQL 실행
+```bash
+docker start Relay
+```
+
+### 3. Backend 실행
+```bash
+cd backend
+.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
+```
+
+### 4. Frontend 실행
+```bash
+cd frontend
+npm run dev
+```
+
+## 테스트 실행 방법
+
+### Backend 통합 / 권한 / Socket.IO / 동시성 테스트
+PostgreSQL `Relay` 컨테이너가 실행 중이어야 하며, 테스트 생성 데이터는 종료 시 자동 정리됩니다.
+```bash
+cd backend
+.venv/bin/python -m compileall -q app tests
+.venv/bin/python -m unittest discover -s tests -v
+```
+
+### Frontend 단위 테스트 / 정적 검사 / 빌드
+```bash
+cd frontend
+npm test
+npm run lint
+npm run build
+```
+
+### 다중 브라우저 E2E 테스트
+PostgreSQL `Relay` 컨테이너 실행 및 Google Chrome 설치(`CHROME_BIN`으로 경로 지정 가능)가 필요합니다.
+```bash
+backend/.venv/bin/python tests/e2e/test_mvp_e2e.py
+```
+
+## 남은 기술부채 (운영 배포 전 검토 대상)
+- Refresh Token 및 Token Rotation 도입
+- `localStorage` 대신 `HttpOnly; Secure; SameSite` 쿠키 기반 토큰 저장 검토
+- 서버 측 토큰 폐기(Blacklist / Session Revocation) 정책
+- Socket.IO 장기 연결 중 사용자 비활성화 및 토큰 만료 즉시 감지 강화
+- `passlib 1.7.4` + `bcrypt 4.3` 버전 조회 경고 정리

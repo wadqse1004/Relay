@@ -73,6 +73,39 @@ def find_document(
     return db.get(ApprovalDocument, document_id)
 
 
+def find_document_for_update(
+    db: Session,
+    document_id: int,
+) -> ApprovalDocument | None:
+    stmt = (
+        select(ApprovalDocument)
+        .where(
+            ApprovalDocument.id == document_id,
+            ApprovalDocument.is_active.is_(True),
+        )
+        .with_for_update()
+    )
+
+    return db.scalar(stmt)
+
+
+def find_document_lines_for_update(
+    db: Session,
+    document_id: int,
+) -> list[ApprovalLine]:
+    stmt = (
+        select(ApprovalLine)
+        .where(
+            ApprovalLine.approval_document_id == document_id,
+            ApprovalLine.is_active.is_(True),
+        )
+        .order_by(ApprovalLine.sequence.asc(), ApprovalLine.id.asc())
+        .with_for_update()
+    )
+
+    return list(db.scalars(stmt).all())
+
+
 def find_approval_line(
     db: Session,
     document_id: int,
@@ -181,6 +214,7 @@ def find_inbox_documents(
             ApprovalLine.status_id == waiting_status_id,
             ApprovalLine.is_active.is_(True),
             ApprovalDocument.is_active.is_(True),
+            CommonCode.code == "PENDING",
             ~previous_waiting_exists,
         )
         .order_by(

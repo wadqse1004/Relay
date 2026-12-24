@@ -10,6 +10,7 @@ def search_mention_targets(
     q: str = "",
     current_user_id: int | None = None,
     limit: int = 10,
+    allow_all: bool = True,
 ) -> list[dict]:
     query = q.strip()
     query_lower = query.lower()
@@ -17,7 +18,7 @@ def search_mention_targets(
 
     results: list[dict] = []
 
-    if (
+    if allow_all and (
         not query
         or "all".startswith(query_lower)
         or "전체".startswith(query)
@@ -94,6 +95,7 @@ def resolve_mention_recipients(
     db: Session,
     author_id: int,
     mentions: list[MentionInput],
+    allow_all: bool = True,
 ) -> list[int]:
     if not mentions:
         return []
@@ -151,6 +153,12 @@ def resolve_mention_recipients(
                 recipient_ids.update(dept_user_ids)
 
         elif mention.target_type == "ALL":
+            if not allow_all:
+                raise HTTPException(
+                    status_code=403,
+                    detail="전체(@all) 멘션은 관리자만 사용할 수 있습니다.",
+                )
+
             if mention.target_id is not None:
                 raise HTTPException(
                     status_code=400,

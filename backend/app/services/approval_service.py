@@ -8,22 +8,21 @@ from app.models.approval_document import ApprovalDocument
 from app.models.approval_history import ApprovalHistory
 from app.models.approval_line import ApprovalLine
 from app.repositories import approval_repository
-from app.schemas.approval import ApprovalDocumentCreate
-
-from app.models.approval_history import ApprovalHistory
 from app.repositories.approval_repository import (
     add_history,
-    find_approval_line,
     find_common_code_id,
-    find_document,
-    find_previous_waiting_line,
-    find_remaining_waiting_lines,
+    find_document_for_update,
+    find_document_lines_for_update,
     find_inbox_documents,
 )
-from app.schemas.approval import ApprovalActionRequest
 from app.repositories.leave_repository import (
-    find_leave_balance,
+    deduct_leave_balance_atomically,
+    find_leave_balance_for_update,
     find_leave_request_by_document_id,
+)
+from app.schemas.approval import (
+    ApprovalActionRequest,
+    ApprovalDocumentCreate,
 )
 
 
@@ -61,7 +60,8 @@ def create_approval_document(
                 detail="Approval common code not found",
             )
 
-        document_no = f"APV-{datetime.now():%Y%m%d}-{uuid4().hex[:8].upper()}"
+        now = datetime.now()
+        document_no = f"APV-{now:%Y%m%d}-{uuid4().hex[:8].upper()}"
 
         document = ApprovalDocument(
             document_no=document_no,
@@ -69,11 +69,11 @@ def create_approval_document(
             requester_id=requester_id,
             title=request.title,
             status_id=pending_status_id,
-            submitted_at=datetime.now(),
+            submitted_at=now,
             created_by=requester_id,
             updated_by=requester_id,
-            created_at=datetime.now(),
-            updated_at=datetime.now(),
+            created_at=now,
+            updated_at=now,
         )
 
         approval_repository.add_document(db, document)
@@ -86,8 +86,8 @@ def create_approval_document(
                 status_id=waiting_line_status_id,
                 created_by=requester_id,
                 updated_by=requester_id,
-                created_at=datetime.now(),
-                updated_at=datetime.now(),
+                created_at=now,
+                updated_at=now,
             )
 
             approval_repository.add_line(db, line)
@@ -98,7 +98,7 @@ def create_approval_document(
             actor_id=requester_id,
             action_id=submit_action_id,
             comment="결재문서 상신",
-            created_at=datetime.now(),
+            created_at=now,
         )
 
         approval_repository.add_history(db, history)
@@ -122,14 +122,48 @@ def create_approval_document(
             detail=str(e),
         )
 
+
 def approve_document(
     db: Session,
     document_id: int,
     approver_id: int,
     request: ApprovalActionRequest,
 ):
+    """
+    동시성 제어 Lock 획득 순서:
+      1. approval_documents (FOR UPDATE)
+      2. approval_lines (sequence ASC, id ASC, FOR UPDATE)
+      3. leave_balances (최종 승인 + 휴가 문서인 경우에만 FOR UPDATE + 조건부 UPDATE)
+    """
     try:
-        document = find_document(db, document_id)
+        pending_document_status_id = find_common_code_id(
+            db,
+            "APPROVAL_STATUS",
+            "PENDING",
+        )
+        waiting_status_id = find_common_code_id(
+            db,
+            "APPROVAL_LINE_STATUS",
+            "WAITING",
+        )
+        approved_line_status_id = find_common_code_id(
+            db,
+            "APPROVAL_LINE_STATUS",
+            "APPROVED",
+        )
+        approved_document_status_id = find_common_code_id(
+            db,
+            "APPROVAL_STATUS",
+            "APPROVED",
+        )
+        approve_action_id = find_common_code_id(
+            db,
+            "APPROVAL_ACTION",
+            "APPROVE",
+        )
+
+        # 1. 문서 Row Lock 획득
+        document = find_document_for_update(db, document_id)
 
         if document is None:
             raise HTTPException(
@@ -137,10 +171,11 @@ def approve_document(
                 detail="결재문서를 찾을 수 없습니다.",
             )
 
-        line = find_approval_line(
-            db=db,
-            document_id=document_id,
-            approver_id=approver_id,
+        # 2. 결재선 Row Lock 획득 (일관된 sequence ASC, id ASC 순서)
+        lines = find_document_lines_for_update(db, document_id)
+        line = next(
+            (item for item in lines if item.approver_id == approver_id),
+            None,
         )
 
         if line is None:
@@ -149,29 +184,11 @@ def approve_document(
                 detail="해당 결재문서의 결재 권한이 없습니다.",
             )
 
-        waiting_status_id = find_common_code_id(
-            db,
-            "APPROVAL_LINE_STATUS",
-            "WAITING",
-        )
-
-        approved_line_status_id = find_common_code_id(
-            db,
-            "APPROVAL_LINE_STATUS",
-            "APPROVED",
-        )
-
-        approved_document_status_id = find_common_code_id(
-            db,
-            "APPROVAL_STATUS",
-            "APPROVED",
-        )
-
-        approve_action_id = find_common_code_id(
-            db,
-            "APPROVAL_ACTION",
-            "APPROVE",
-        )
+        if document.status_id != pending_document_status_id:
+            raise HTTPException(
+                status_code=400,
+                detail="이미 완료된 결재문서입니다.",
+            )
 
         if line.status_id != waiting_status_id:
             raise HTTPException(
@@ -179,14 +196,13 @@ def approve_document(
                 detail="이미 처리된 결재선입니다.",
             )
 
-        previous_waiting_line = find_previous_waiting_line(
-            db=db,
-            document_id=document_id,
-            current_sequence=line.sequence,
-            waiting_status_id=waiting_status_id,
+        has_previous_waiting = any(
+            other.sequence < line.sequence
+            and other.status_id == waiting_status_id
+            for other in lines
         )
 
-        if previous_waiting_line is not None:
+        if has_previous_waiting:
             raise HTTPException(
                 status_code=400,
                 detail="이전 결재자가 아직 처리하지 않았습니다.",
@@ -210,16 +226,15 @@ def approve_document(
         )
 
         add_history(db, history)
-
         db.flush()
 
-        remaining_lines = find_remaining_waiting_lines(
-            db=db,
-            document_id=document_id,
-            waiting_status_id=waiting_status_id,
-        )
+        remaining_waiting = [
+            other
+            for other in lines
+            if other.id != line.id and other.status_id == waiting_status_id
+        ]
 
-        if not remaining_lines:
+        if not remaining_waiting:
             document.status_id = approved_document_status_id
             document.completed_at = now
             document.updated_by = approver_id
@@ -231,7 +246,8 @@ def approve_document(
             )
 
             if leave_request is not None:
-                balance = find_leave_balance(
+                # 3. 연차 잔액 Row Lock 획득 + 조건부 원자 차감
+                balance = find_leave_balance_for_update(
                     db=db,
                     user_id=leave_request.user_id,
                     year=leave_request.start_date.year,
@@ -249,10 +265,19 @@ def approve_document(
                         detail="잔여 연차가 부족합니다.",
                     )
 
-                balance.used_days += leave_request.days
-                balance.remaining_days -= leave_request.days
-                balance.updated_by = approver_id
-                balance.updated_at = now
+                updated_rows = deduct_leave_balance_atomically(
+                    db=db,
+                    balance_id=balance.id,
+                    days=leave_request.days,
+                    updated_by=approver_id,
+                    updated_at=now,
+                )
+
+                if updated_rows != 1:
+                    raise HTTPException(
+                        status_code=400,
+                        detail="잔여 연차가 부족합니다.",
+                    )
 
         db.commit()
         db.refresh(document)
@@ -272,14 +297,46 @@ def approve_document(
             detail="결재 승인 처리 중 오류가 발생했습니다.",
         )
 
+
 def reject_document(
     db: Session,
     document_id: int,
     approver_id: int,
     request: ApprovalActionRequest,
 ):
+    """
+    동시성 제어 Lock 획득 순서:
+      1. approval_documents (FOR UPDATE)
+      2. approval_lines (sequence ASC, id ASC, FOR UPDATE)
+    """
     try:
-        document = find_document(db, document_id)
+        pending_document_status_id = find_common_code_id(
+            db,
+            "APPROVAL_STATUS",
+            "PENDING",
+        )
+        waiting_status_id = find_common_code_id(
+            db,
+            "APPROVAL_LINE_STATUS",
+            "WAITING",
+        )
+        rejected_line_status_id = find_common_code_id(
+            db,
+            "APPROVAL_LINE_STATUS",
+            "REJECTED",
+        )
+        rejected_document_status_id = find_common_code_id(
+            db,
+            "APPROVAL_STATUS",
+            "REJECTED",
+        )
+        reject_action_id = find_common_code_id(
+            db,
+            "APPROVAL_ACTION",
+            "REJECT",
+        )
+
+        document = find_document_for_update(db, document_id)
 
         if document is None:
             raise HTTPException(
@@ -287,10 +344,10 @@ def reject_document(
                 detail="결재문서를 찾을 수 없습니다.",
             )
 
-        line = find_approval_line(
-            db=db,
-            document_id=document_id,
-            approver_id=approver_id,
+        lines = find_document_lines_for_update(db, document_id)
+        line = next(
+            (item for item in lines if item.approver_id == approver_id),
+            None,
         )
 
         if line is None:
@@ -299,29 +356,11 @@ def reject_document(
                 detail="해당 결재문서의 결재 권한이 없습니다.",
             )
 
-        waiting_status_id = find_common_code_id(
-            db,
-            "APPROVAL_LINE_STATUS",
-            "WAITING",
-        )
-
-        rejected_line_status_id = find_common_code_id(
-            db,
-            "APPROVAL_LINE_STATUS",
-            "REJECTED",
-        )
-
-        rejected_document_status_id = find_common_code_id(
-            db,
-            "APPROVAL_STATUS",
-            "REJECTED",
-        )
-
-        reject_action_id = find_common_code_id(
-            db,
-            "APPROVAL_ACTION",
-            "REJECT",
-        )
+        if document.status_id != pending_document_status_id:
+            raise HTTPException(
+                status_code=400,
+                detail="이미 완료된 결재문서입니다.",
+            )
 
         if line.status_id != waiting_status_id:
             raise HTTPException(
@@ -329,14 +368,13 @@ def reject_document(
                 detail="이미 처리된 결재선입니다.",
             )
 
-        previous_waiting_line = find_previous_waiting_line(
-            db=db,
-            document_id=document_id,
-            current_sequence=line.sequence,
-            waiting_status_id=waiting_status_id,
+        has_previous_waiting = any(
+            other.sequence < line.sequence
+            and other.status_id == waiting_status_id
+            for other in lines
         )
 
-        if previous_waiting_line is not None:
+        if has_previous_waiting:
             raise HTTPException(
                 status_code=400,
                 detail="이전 결재자가 아직 처리하지 않았습니다.",
@@ -384,6 +422,7 @@ def reject_document(
             detail="결재 반려 처리 중 오류가 발생했습니다.",
         )
 
+
 def get_approval_inbox(
     db: Session,
     approver_id: int,
@@ -401,35 +440,33 @@ def get_approval_inbox(
     )
 
     return [
-    {
-        "document_id": document.id,
-        "document_no": document.document_no,
-        "title": document.title,
-        "requester_id": document.requester_id,
-        "requester_name": requester_name,
-        "line_id": line.id,
-        "sequence": line.sequence,
-        "status_code": status_code,
-        "status_name": status_name,
-        "submitted_at": document.submitted_at,
-
-        "leave_type_name": leave_type_name,
-        "start_date": start_date,
-        "end_date": end_date,
-        "days": days,
-        "reason": reason,
-    }
-    for (
-        document,
-        line,
-        status_code,
-        status_name,
-        requester_name,
-        leave_type_name,
-        start_date,
-        end_date,
-        days,
-        reason,
-    ) in rows
+        {
+            "document_id": document.id,
+            "document_no": document.document_no,
+            "title": document.title,
+            "requester_id": document.requester_id,
+            "requester_name": requester_name,
+            "line_id": line.id,
+            "sequence": line.sequence,
+            "status_code": status_code,
+            "status_name": status_name,
+            "submitted_at": document.submitted_at,
+            "leave_type_name": leave_type_name,
+            "start_date": start_date,
+            "end_date": end_date,
+            "days": days,
+            "reason": reason,
+        }
+        for (
+            document,
+            line,
+            status_code,
+            status_name,
+            requester_name,
+            leave_type_name,
+            start_date,
+            end_date,
+            days,
+            reason,
+        ) in rows
     ]
-

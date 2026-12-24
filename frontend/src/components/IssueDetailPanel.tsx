@@ -13,12 +13,19 @@ import {
   getIssue,
   getIssueComments,
   getIssueHistories,
+  updateIssue,
 } from "../api/issue";
 import { searchMentionTargets } from "../api/mention";
+import { useAuth } from "../hooks/useAuth";
 import type {
   IssueCommentItem,
+  IssueCommonCodeOption,
   IssueDetailResponse,
   IssueHistoryItem,
+  IssuePriorityCode,
+  IssueStatusCode,
+  IssueUpdateRequest,
+  IssueUserOption,
 } from "../types/issue";
 import type {
   MentionTargetItem,
@@ -33,6 +40,11 @@ import {
 
 type IssueDetailPanelProps = {
   issueId: number;
+  statusOptions: IssueCommonCodeOption[];
+  priorityOptions: IssueCommonCodeOption[];
+  users: IssueUserOption[];
+  excludedByCurrentFilter?: boolean;
+  onIssueUpdated?: (updated: IssueDetailResponse) => Promise<void> | void;
   onClose: () => void;
 };
 
@@ -54,6 +66,15 @@ const MENTION_TYPE_LABELS: Record<MentionTargetType, string> = {
   USER: "USER",
   DEPARTMENT: "DEPARTMENT",
   ALL: "ALL",
+};
+
+const ALLOWED_STATUS_TRANSITIONS: Record<IssueStatusCode, IssueStatusCode[]> = {
+  OPEN: ["IN_PROGRESS", "HOLD", "CLOSED"],
+  IN_PROGRESS: ["OPEN", "IN_REVIEW", "RESOLVED", "HOLD"],
+  IN_REVIEW: ["IN_PROGRESS", "RESOLVED", "HOLD"],
+  RESOLVED: ["CLOSED", "IN_PROGRESS", "OPEN"],
+  HOLD: ["OPEN", "IN_PROGRESS", "CLOSED"],
+  CLOSED: ["OPEN"],
 };
 
 function findMentionTrigger(
@@ -117,8 +138,25 @@ function formatDateTime(value: string): string {
 
 export default function IssueDetailPanel({
   issueId,
+  statusOptions,
+  priorityOptions,
+  users,
+  excludedByCurrentFilter = false,
+  onIssueUpdated,
   onClose,
 }: IssueDetailPanelProps) {
+  const { user } = useAuth();
+  const userRoles = user?.roles ?? [];
+
+  const canManageIssue = userRoles.some(
+    (role) =>
+      role === "DEVELOPER" || role === "MANAGER" || role === "SYSTEM_ADMIN"
+  );
+  const canReopenClosed = userRoles.some(
+    (role) => role === "MANAGER" || role === "SYSTEM_ADMIN"
+  );
+  const canAccessInternal = canManageIssue;
+
   const [detail, setDetail] = useState<IssueDetailResponse | null>(null);
   const [comments, setComments] = useState<IssueCommentItem[]>([]);
   const [histories, setHistories] = useState<IssueHistoryItem[]>([]);
@@ -126,7 +164,16 @@ export default function IssueDetailPanel({
   const [isLoading, setIsLoading] = useState(true);
   const [errorMessage, setErrorMessage] = useState("");
 
+  // Issue update form state
+  const [editStatus, setEditStatus] = useState<IssueStatusCode>("OPEN");
+  const [editAssigneeId, setEditAssigneeId] = useState<string>("");
+  const [editPriority, setEditPriority] = useState<IssuePriorityCode>("MEDIUM");
+  const [isUpdatingIssue, setIsUpdatingIssue] = useState(false);
+  const [updateErrorMessage, setUpdateErrorMessage] = useState("");
+  const [updateSuccessMessage, setUpdateSuccessMessage] = useState("");
+
   const [commentInput, setCommentInput] = useState("");
+  const [isInternalComment, setIsInternalComment] = useState(false);
   const [isSubmittingComment, setIsSubmittingComment] = useState(false);
   const [commentErrorMessage, setCommentErrorMessage] = useState("");
   const [commentSuccessMessage, setCommentSuccessMessage] = useState("");
@@ -155,6 +202,13 @@ export default function IssueDetailPanel({
 
         if (!cancelled) {
           setDetail(detailData);
+          setEditStatus(detailData.status_code);
+          setEditAssigneeId(
+            detailData.assignee_id !== null
+              ? String(detailData.assignee_id)
+              : ""
+          );
+          setEditPriority(detailData.priority_code);
           setComments(commentData);
           setHistories(historyData);
           setErrorMessage("");
@@ -216,6 +270,91 @@ export default function IssueDetailPanel({
       cancelled = true;
     };
   }, [mentionQuery]);
+
+  const availableStatusOptions = (() => {
+    if (!detail) {
+      return statusOptions;
+    }
+
+    const currentCode = detail.status_code;
+    const allowedNext = ALLOWED_STATUS_TRANSITIONS[currentCode] ?? [];
+    const allowedSet = new Set<string>([
+      currentCode,
+      ...allowedNext.filter(
+        (target) =>
+          !(currentCode === "CLOSED" && target === "OPEN" && !canReopenClosed)
+      ),
+    ]);
+
+    return statusOptions.filter((opt) => allowedSet.has(opt.code));
+  })();
+
+  const hasIssueChanges = (() => {
+    if (!detail) {
+      return false;
+    }
+
+    const currentAssigneeStr =
+      detail.assignee_id !== null ? String(detail.assignee_id) : "";
+
+    return (
+      editStatus !== detail.status_code ||
+      editAssigneeId !== currentAssigneeStr ||
+      editPriority !== detail.priority_code
+    );
+  })();
+
+  const handleIssueUpdateSubmit = async (
+    event: FormEvent<HTMLFormElement>
+  ) => {
+    event.preventDefault();
+
+    if (!detail || !canManageIssue || isUpdatingIssue || !hasIssueChanges) {
+      return;
+    }
+
+    setUpdateErrorMessage("");
+    setUpdateSuccessMessage("");
+
+    const payload: IssueUpdateRequest = {};
+
+    if (editStatus !== detail.status_code) {
+      payload.status = editStatus;
+    }
+
+    const nextAssigneeId = editAssigneeId ? Number(editAssigneeId) : null;
+    if (nextAssigneeId !== detail.assignee_id) {
+      payload.assignee_id = nextAssigneeId;
+    }
+
+    if (editPriority !== detail.priority_code) {
+      payload.priority = editPriority;
+    }
+
+    setIsUpdatingIssue(true);
+
+    try {
+      const updated = await updateIssue(detail.id, payload);
+      setDetail(updated);
+      setEditStatus(updated.status_code);
+      setEditAssigneeId(
+        updated.assignee_id !== null ? String(updated.assignee_id) : ""
+      );
+      setEditPriority(updated.priority_code);
+      setUpdateSuccessMessage("이슈 정보가 수정되었습니다.");
+
+      const updatedHistories = await getIssueHistories(detail.id);
+      setHistories(updatedHistories);
+
+      await onIssueUpdated?.(updated);
+    } catch (error) {
+      setUpdateErrorMessage(
+        extractErrorMessage(error, "이슈 수정에 실패했습니다.")
+      );
+    } finally {
+      setIsUpdatingIssue(false);
+    }
+  };
 
   const handleCommentChange = (event: ChangeEvent<HTMLTextAreaElement>) => {
     const nextValue = event.target.value;
@@ -316,6 +455,10 @@ export default function IssueDetailPanel({
   const handleCommentSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
 
+    if (isSubmittingComment) {
+      return;
+    }
+
     setCommentErrorMessage("");
     setCommentSuccessMessage("");
 
@@ -333,10 +476,12 @@ export default function IssueDetailPanel({
     try {
       await createIssueComment(issueId, {
         content: trimmed,
+        is_internal: canAccessInternal ? isInternalComment : false,
         mentions: activeMentions,
       });
 
       setCommentInput("");
+      setIsInternalComment(false);
       setTrackedMentions([]);
       setMentionTrigger(null);
       setMentionSuggestions([]);
@@ -371,6 +516,12 @@ export default function IssueDetailPanel({
           닫기
         </button>
       </div>
+
+      {excludedByCurrentFilter && detail && (
+        <div className="issue-message" role="status">
+          변경된 조건으로 인해 현재 적용된 목록 필터 결과에서는 제외되었습니다.
+        </div>
+      )}
 
       {isLoading && (
         <div className="issue-message">이슈 상세 정보를 불러오는 중입니다.</div>
@@ -439,6 +590,18 @@ export default function IssueDetailPanel({
               <strong>{detail.due_date ?? "-"}</strong>
             </div>
             <div>
+              <span>해결일시</span>
+              <strong>
+                {detail.resolved_at ? formatDateTime(detail.resolved_at) : "-"}
+              </strong>
+            </div>
+            <div>
+              <span>종료일시</span>
+              <strong>
+                {detail.closed_at ? formatDateTime(detail.closed_at) : "-"}
+              </strong>
+            </div>
+            <div>
               <span>등록일</span>
               <strong>{formatDateTime(detail.created_at)}</strong>
             </div>
@@ -447,6 +610,106 @@ export default function IssueDetailPanel({
               <strong>{formatDateTime(detail.updated_at)}</strong>
             </div>
           </div>
+
+          {canManageIssue && (
+            <form
+              className="issue-manage-box"
+              onSubmit={handleIssueUpdateSubmit}
+            >
+              <div className="issue-section-header">
+                <h3>이슈 처리 (상태 · 담당자 · 우선순위)</h3>
+              </div>
+
+              <div className="issue-manage-grid">
+                <label>
+                  <span>상태 변경</span>
+                  <select
+                    aria-label="이슈 상태 변경"
+                    value={editStatus}
+                    onChange={(event) => {
+                      setEditStatus(event.target.value as IssueStatusCode);
+                      setUpdateSuccessMessage("");
+                      setUpdateErrorMessage("");
+                    }}
+                    disabled={
+                      isUpdatingIssue || availableStatusOptions.length === 0
+                    }
+                  >
+                    {availableStatusOptions.map((opt) => (
+                      <option key={opt.id} value={opt.code}>
+                        {opt.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <label>
+                  <span>담당자 배정</span>
+                  <select
+                    aria-label="이슈 담당자 변경"
+                    value={editAssigneeId}
+                    onChange={(event) => {
+                      setEditAssigneeId(event.target.value);
+                      setUpdateSuccessMessage("");
+                      setUpdateErrorMessage("");
+                    }}
+                    disabled={isUpdatingIssue}
+                  >
+                    <option value="">미배정</option>
+                    {users.map((candidate) => (
+                      <option key={candidate.id} value={candidate.id}>
+                        {candidate.name} ({candidate.employee_no})
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <label>
+                  <span>우선순위 변경</span>
+                  <select
+                    aria-label="이슈 우선순위 변경"
+                    value={editPriority}
+                    onChange={(event) => {
+                      setEditPriority(event.target.value as IssuePriorityCode);
+                      setUpdateSuccessMessage("");
+                      setUpdateErrorMessage("");
+                    }}
+                    disabled={
+                      isUpdatingIssue || priorityOptions.length === 0
+                    }
+                  >
+                    {priorityOptions.map((opt) => (
+                      <option key={opt.id} value={opt.code}>
+                        {opt.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+
+              {updateErrorMessage && (
+                <div className="issue-error" role="alert">
+                  {updateErrorMessage}
+                </div>
+              )}
+
+              {updateSuccessMessage && (
+                <div className="issue-success" role="status">
+                  {updateSuccessMessage}
+                </div>
+              )}
+
+              <div className="issue-form-actions">
+                <button
+                  type="submit"
+                  className="issue-submit-button"
+                  disabled={isUpdatingIssue || !hasIssueChanges}
+                >
+                  {isUpdatingIssue ? "저장 중..." : "변경 저장"}
+                </button>
+              </div>
+            </form>
+          )}
 
           <div className="issue-detail-description">
             <span>설명</span>
@@ -491,13 +754,13 @@ export default function IssueDetailPanel({
               >
                 <div className="mention-input-wrapper">
                   <label>
-                    <span>새 댓글 (@ 입력으로 사용자·부서·@all 멘션)</span>
+                    <span>새 댓글 (@ 입력으로 사용자·부서 멘션)</span>
                     <textarea
                       ref={textareaRef}
                       value={commentInput}
                       onChange={handleCommentChange}
                       onKeyDown={handleCommentKeyDown}
-                      placeholder="댓글을 입력하세요. (@김개발, @EMR팀, @all)"
+                      placeholder="댓글을 입력하세요. (@김개발, @EMR팀)"
                       rows={3}
                     />
                   </label>
@@ -553,6 +816,19 @@ export default function IssueDetailPanel({
                     </div>
                   )}
                 </div>
+
+                {canAccessInternal && (
+                  <label className="issue-internal-toggle">
+                    <input
+                      type="checkbox"
+                      checked={isInternalComment}
+                      onChange={(event) =>
+                        setIsInternalComment(event.target.checked)
+                      }
+                    />
+                    <span>내부 메모 (개발자·관리자 전용)</span>
+                  </label>
+                )}
 
                 {trackedMentions.length > 0 && (
                   <div className="mention-chip-list">

@@ -2,6 +2,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 import socketio
 
+from app.core.config import settings
 from app.core.database import check_database_connection
 from app.core.socketio_server import sio
 from app.routers.department_router import router as department_router
@@ -27,10 +28,7 @@ fastapi_app.include_router(user_router)
 fastapi_app.include_router(auth_router)
 fastapi_app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "http://localhost:5173",
-        "http://127.0.0.1:5173",
-    ],
+    allow_origins=settings.cors_origin_list,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],

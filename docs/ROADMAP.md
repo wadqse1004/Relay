@@ -336,6 +336,27 @@
 - [x] `IssueDetailPanel` span 기반 Mention 추적(`mentionTracker.ts`) 및 칩 부서명 표시로 동명이인·본문 편집·삭제 오전송 방지
 - [x] 재실행 가능한 Backend/Socket.IO 통합 테스트 보존 (`backend/tests/`), 다중 브라우저 E2E·보안·회귀·`py_compile`·`lint`·`build` 검증 완료
 
+## Day 21 — MVP Integration & Stabilization
+
+- [x] `PATCH /api/issues/{issue_id}` 구현 (상태 변경, 담당자 배정/해제, 우선순위 변경, 단일 트랜잭션 및 실패 시 전체 rollback)
+- [x] `ISSUE_STATUS` 상태 전이 규칙 및 `resolved_at`/`closed_at` 정합성·재오픈 정책(`CLOSED → OPEN`은 `MANAGER`/`SYSTEM_ADMIN` 전용) 구현
+- [x] 실제 변경된 필드만 `issue_histories`(`STATUS_CHANGE`, `ASSIGN`, `PRIORITY_CHANGE`) INSERT ONLY 기록 (동일 값 요청 시 불필요 이력 방지)
+- [x] 역할 기반 권한 검증(`backend/app/core/permissions.py`) 구현: 이슈 수정(`DEVELOPER`/`MANAGER`/`SYSTEM_ADMIN`), 내부 메모(`is_internal`) 열람·작성 및 알림 격리, `@all` 멘션(`MANAGER`/`SYSTEM_ADMIN` 전용)
+- [x] `IssueDetailPanel` 상태·담당자·우선순위 수정 UI, 내부 메모 토글, `IssuesPage` 공통코드 동적 조회(`GET /api/common-codes/ISSUE_*`) 및 필터 정합성 유지 구현
+- [x] Approval / Leave PostgreSQL Row-Level Lock(`approval_documents → approval_lines → leave_balances` `FOR UPDATE`) 및 조건부 원자 연차 차감으로 동시 승인·반려·중복 차감·음수 잔액 방지
+- [x] FastAPI / Socket.IO CORS Origin 환경변수(`CORS_ORIGINS`) 통합, 운영 환경(`APP_ENV=production`) 약한 `JWT_SECRET_KEY` 검증, `.env.example` 추가
+- [x] 미구현 메뉴 `/users`, `/departments` 비활성화 배지 및 `ComingSoonPage` 안내 처리 (Backlog 유지)
+- [x] Backend 통합·권한·병렬 동시성 테스트(21/21), Frontend Vitest 단위 테스트(14/14), 다중 브라우저 MVP E2E 테스트(`tests/e2e/test_mvp_e2e.py`) 보존 및 전체 통과
+- [x] `README.md`, `docs/AGENTS.md`, `docs/ROADMAP.md` 문서 정비 및 1차 MVP 완료
+
+## Backlog (Post-MVP)
+
+- [ ] `/users` 임직원 관리 CRUD
+- [ ] `/departments` 부서 관리 CRUD
+- [ ] Chat / Channel / Message 및 Presence
+- [ ] Refresh Token Rotation / HttpOnly 쿠키 기반 인증 전환
+- [ ] Mention 영속 테이블 (`issue_comment_mentions`) 검토
+
 
 
 

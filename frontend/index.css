@@ -1624,5 +1624,120 @@ a {
   color: var(--text-secondary);
 }
 
+/* Issue Manage Box & Internal Comment Toggle */
+
+.issue-manage-box {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  margin-top: 16px;
+  padding: 16px;
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+  background: var(--bg-primary);
+}
+
+.issue-manage-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 14px;
+}
+
+.issue-manage-grid label {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.issue-manage-grid label > span {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.issue-manage-grid select {
+  height: 38px;
+  padding: 0 10px;
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+  font: inherit;
+}
+
+.issue-internal-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.issue-internal-toggle input {
+  width: 15px;
+  height: 15px;
+}
+
+/* Sidebar Disabled Backlog Menu & Coming Soon Page */
+
+.sidebar-menu-disabled {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 12px;
+  border-radius: 8px;
+  color: rgba(255, 255, 255, 0.45);
+  cursor: not-allowed;
+  user-select: none;
+}
+
+.sidebar-soon-badge {
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.12);
+  color: rgba(255, 255, 255, 0.65);
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.coming-soon-card {
+  max-width: 560px;
+  padding: 28px;
+  border: 1px solid var(--border-color);
+  border-radius: 12px;
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+}
+
+.coming-soon-badge {
+  display: inline-block;
+  margin-bottom: 12px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--bg-primary);
+  border: 1px solid var(--border-color);
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.coming-soon-card h1 {
+  margin: 0 0 8px;
+  font-size: 22px;
+}
+
+.coming-soon-card p {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 14px;
+}
+
+@media (max-width: 800px) {
+  .issue-manage-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
 
 

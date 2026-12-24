@@ -1,4 +1,7 @@
-from sqlalchemy import select
+from datetime import datetime
+from decimal import Decimal
+
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from app.models.leave_balance import LeaveBalance
@@ -17,6 +20,49 @@ def find_leave_balance(
     )
 
     return db.scalar(stmt)
+
+
+def find_leave_balance_for_update(
+    db: Session,
+    user_id: int,
+    year: int,
+) -> LeaveBalance | None:
+    stmt = (
+        select(LeaveBalance)
+        .where(
+            LeaveBalance.user_id == user_id,
+            LeaveBalance.year == year,
+        )
+        .with_for_update()
+    )
+
+    return db.scalar(stmt)
+
+
+def deduct_leave_balance_atomically(
+    db: Session,
+    balance_id: int,
+    days: Decimal,
+    updated_by: int,
+    updated_at: datetime,
+) -> int:
+    stmt = (
+        update(LeaveBalance)
+        .where(
+            LeaveBalance.id == balance_id,
+            LeaveBalance.remaining_days >= days,
+        )
+        .values(
+            used_days=LeaveBalance.used_days + days,
+            remaining_days=LeaveBalance.remaining_days - days,
+            updated_by=updated_by,
+            updated_at=updated_at,
+        )
+    )
+
+    result = db.execute(stmt)
+    db.flush()
+    return int(result.rowcount or 0)
 
 
 def add_leave_request(

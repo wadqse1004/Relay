@@ -320,12 +320,12 @@ class SocketIOJwtAndNotificationTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(admin_notifs), 0)
             self.assertEqual(len(spoof_notifs), 0)
 
-            # 홍길동 mentions @all -> 김개발 and 관리자 receive 1 each; author 홍길동 receives 0
+            # 관리자(MANAGER/SYSTEM_ADMIN)가 @all 멘션 -> 김개발과 홍길동 각 1건 수신, 작성자 본인(관리자)은 미수신
             status, _ = _http_json(
                 self.base_url,
                 "POST",
                 f"/api/issues/{issue_id}/comments",
-                token=self.hong_token,
+                token=self.admin_token,
                 body={
                     "content": "@all 전체 공지",
                     "mentions": [{"target_type": "ALL", "target_id": None}],
@@ -340,8 +340,9 @@ class SocketIOJwtAndNotificationTest(unittest.IsolatedAsyncioTestCase):
             spoof_notifs = [p for ev, p in spoof_hong_client.events if ev == "notification:new"]
 
             self.assertEqual(len(dev_notifs), 2)
-            self.assertEqual(len(admin_notifs), 1)
-            self.assertEqual(len(spoof_notifs), 0)
+            self.assertEqual(len(admin_notifs), 0)
+            self.assertEqual(len(spoof_notifs), 1)
+            self.assertEqual(spoof_notifs[0]["recipient_id"], 3)
         finally:
             await dev_client.close()
             await admin_client.close()

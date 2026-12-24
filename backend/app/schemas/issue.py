@@ -21,13 +21,10 @@ class IssueCreate(BaseModel):
 class IssueUpdate(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True)
 
-    issue_type: str | None = Field(default=None, min_length=1, max_length=50)
     status: str | None = Field(default=None, min_length=1, max_length=50)
     priority: str | None = Field(default=None, min_length=1, max_length=50)
-    title: str | None = Field(default=None, min_length=1, max_length=200)
-    description: str | None = Field(default=None, min_length=1)
     assignee_id: int | None = None
-    due_date: date | None = None
+    actor_id: int | None = None
 
 
 class IssueListResponse(BaseModel):
