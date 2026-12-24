@@ -1,0 +1,132 @@
+from fastapi import APIRouter, Body, Depends, HTTPException, status
+from sqlalchemy.orm import Session
+
+from app.core.auth import get_current_user
+from app.core.database import get_db
+from app.models.user import User
+from app.schemas.channel import (
+    ChannelCreate,
+    ChannelMemberAddRequest,
+    ChannelMemberRemoveResponse,
+    ChannelMemberResponse,
+    ChannelResponse,
+)
+from app.services import channel_service
+
+
+router = APIRouter(
+    prefix="/api/channels",
+    tags=["Channels"],
+)
+
+
+@router.post(
+    "",
+    response_model=ChannelResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def create_channel(
+    request: ChannelCreate,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    if request.creator_id is not None and request.creator_id != current_user.id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="타인 명의로 채널을 생성할 수 없습니다.",
+        )
+
+    return channel_service.create_channel(
+        db=db,
+        creator_id=current_user.id,
+        request=request,
+    )
+
+
+@router.get(
+    "",
+    response_model=list[ChannelResponse],
+)
+def get_channels(
+    channel_type: str | None = None,
+    joined_only: bool = False,
+    include_archived: bool = False,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    return channel_service.get_channels(
+        db=db,
+        viewer_id=current_user.id,
+        channel_type=channel_type,
+        joined_only=joined_only,
+        include_archived=include_archived,
+    )
+
+
+@router.get(
+    "/{channel_id}",
+    response_model=ChannelResponse,
+)
+def get_channel(
+    channel_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    return channel_service.get_channel(
+        db=db,
+        channel_id=channel_id,
+        viewer_id=current_user.id,
+    )
+
+
+@router.get(
+    "/{channel_id}/members",
+    response_model=list[ChannelMemberResponse],
+)
+def get_channel_members(
+    channel_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    return channel_service.get_channel_members(
+        db=db,
+        channel_id=channel_id,
+        viewer_id=current_user.id,
+    )
+
+
+@router.post(
+    "/{channel_id}/members",
+    response_model=ChannelMemberResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def add_channel_member(
+    channel_id: int,
+    request: ChannelMemberAddRequest | None = Body(default=None),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    return channel_service.add_channel_member(
+        db=db,
+        channel_id=channel_id,
+        actor_id=current_user.id,
+        request=request or ChannelMemberAddRequest(),
+    )
+
+
+@router.delete(
+    "/{channel_id}/members/{user_id}",
+    response_model=ChannelMemberRemoveResponse,
+)
+def remove_channel_member(
+    channel_id: int,
+    user_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    return channel_service.remove_channel_member(
+        db=db,
+        channel_id=channel_id,
+        actor_id=current_user.id,
+        target_user_id=user_id,
+    )

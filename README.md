@@ -8,6 +8,7 @@
 - **연차 / 전자결재**: 연차 잔액 조회, 휴가 신청, 순차 결재함 조회, 승인/반려, PostgreSQL Row-Level Lock 기반 동시성·원자성 보장
 - **이슈 관리**: 이슈 등록, 동적 공통코드 필터/조회, `PATCH /api/issues/{issue_id}` 상태·담당자·우선순위 변경, 상태 전이 규칙 및 `issue_histories` 변경 이력, 댓글 및 내부 메모(`is_internal`)
 - **멘션 / 실시간 알림**: `USER` / `DEPARTMENT` / `ALL` 멘션 Autocomplete, JWT 인증 Socket.IO 사용자별 Room(`user:{user_id}`), 실시간 알림 Bell/Dropdown, 단건/전체 읽음, 오프라인 재연결 REST 복구, 전체 미읽음 건수(`99+`)
+- **채팅 / 채널 기반 (Day 22)**: `channels`, `channel_members`, `messages`, `message_reactions` DB/ORM, Channel REST API (`POST/GET /api/channels`, `GET /api/channels/{id}`, `GET/POST/DELETE /api/channels/{id}/members`), Message REST API (`POST/GET /api/channels/{id}/messages`, `(created_at, id)` Cursor 페이지네이션), Frontend API 기반 (`types/chat.ts`, `api/chat.ts`)
 - **Backlog (미구현 메뉴)**: `/users`, `/departments` (사이드바 `준비 중` 표시 및 안내 페이지 연결)
 
 ## Tech Stack
@@ -83,8 +84,8 @@ npm run dev
 
 ## 테스트 실행 방법
 
-### Backend 통합 / 권한 / Socket.IO / 동시성 테스트
-PostgreSQL `Relay` 컨테이너가 실행 중이어야 하며, 테스트 생성 데이터는 종료 시 자동 정리됩니다.
+### Backend 통합 / 권한 / Socket.IO / 동시성 / 채팅 테스트
+PostgreSQL `Relay` 컨테이너가 실행 중이어야 하며, 테스트 생성 데이터는 종료 시 자동 정리됩니다 (`backend/tests/` 5개 스위트, 27개 테스트).
 ```bash
 cd backend
 .venv/bin/python -m compileall -q app tests

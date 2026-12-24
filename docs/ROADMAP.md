@@ -349,13 +349,25 @@
 - [x] Backend 통합·권한·병렬 동시성 테스트(21/21), Frontend Vitest 단위 테스트(14/14), 다중 브라우저 MVP E2E 테스트(`tests/e2e/test_mvp_e2e.py`) 보존 및 전체 통과
 - [x] `README.md`, `docs/AGENTS.md`, `docs/ROADMAP.md` 문서 정비 및 1차 MVP 완료
 
+## Day 22 — Chat / Channel Database & REST API
+
+- [x] 채팅 도메인 DDL 작성 및 PostgreSQL 적용 (`database/ddl/006_chat.sql`: `channels`, `channel_members`, `messages`, `message_reactions`, 복합 FK·UNIQUE·CHECK·Cursor 인덱스)
+- [x] 채팅 공통코드 멱등 Seed 작성 및 적용 (`database/seed/007_chat_seed.sql`: `CHANNEL_TYPE`, `CHANNEL_ROLE`, `MESSAGE_TYPE`)
+- [x] SQLAlchemy ORM 모델 구현 및 metadata 등록 (`Channel`, `ChannelMember`, `Message`, `MessageReaction`)
+- [x] Channel REST API 구현 (`POST/GET /api/channels`, `GET /api/channels/{id}`, `GET/POST /api/channels/{id}/members`, `DELETE /api/channels/{id}/members/{user_id}`)
+- [x] 확정 채널 정책 반영 (`PUBLIC`/`PRIVATE` 생성 및 접근 제어, 비공개 채널 비노출, `OWNER`/`ADMIN`/`MEMBER` 초대·강퇴·탈퇴·재가입, 마지막 관리자 탈퇴 차단, 동시 가입 Row Lock + UNIQUE 제어)
+- [x] Message REST API 구현 (`POST/GET /api/channels/{id}/messages`, JWT `CurrentUser` 작성자 강제, 빈/초과 길이·보관 채널 차단, `(created_at, id)` 튜플 Cursor 기반 결정적 페이지네이션)
+- [x] Frontend Day 23 UI 기반 모듈 추가 (`frontend/src/types/chat.ts`, `frontend/src/api/chat.ts`)
+- [x] Chat 통합·권한·동시 가입·복합 FK·페이지네이션 테스트 보존 (`backend/tests/test_chat_channel_and_messages.py`) 및 전체 MVP 회귀 검증 완료
+
 ## Backlog (Post-MVP)
 
+- [ ] Day 23: Chat UI (채널 목록, 메시지 목록/입력, 멤버 관리)
+- [ ] Day 24: Socket.IO 실시간 채팅 (채널별 Room, commit 후 emit, 재연결 `after_id` 복구)
+- [ ] Day 25: 메시지 수정/삭제, 스레드(`parent_message_id`), 리액션(`message_reactions`)
 - [ ] `/users` 임직원 관리 CRUD
 - [ ] `/departments` 부서 관리 CRUD
-- [ ] Chat / Channel / Message 및 Presence
-- [ ] Refresh Token Rotation / HttpOnly 쿠키 기반 인증 전환
-- [ ] Mention 영속 테이블 (`issue_comment_mentions`) 검토
+- [ ] Presence / Redis / Refresh Token Rotation / Mention 영속 테이블 검토
 
 
 

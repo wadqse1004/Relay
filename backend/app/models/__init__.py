@@ -15,3 +15,7 @@ from app.models.issue_comment import IssueComment
 from app.models.issue_history import IssueHistory
 from app.models.issue_attachment import IssueAttachment
 from app.models.notification import Notification
+from app.models.channel import Channel
+from app.models.channel_member import ChannelMember
+from app.models.message import Message
+from app.models.message_reaction import MessageReaction

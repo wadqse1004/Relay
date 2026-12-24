@@ -54,6 +54,8 @@ Database:
 - Separate Authentication (JWT `CurrentUser`) from Authorization (server-side role checks in `app/core/permissions.py` / Service layer); never rely on UI hiding alone.
 - Enforce `ISSUE_STATUS` transition rules and INSERT ONLY `issue_histories` recording for changed fields only.
 - Acquire PostgreSQL row locks in a consistent order (`approval_documents` → `approval_lines` → `leave_balances` with `FOR UPDATE`) during approval/leave state changes to prevent race conditions and deadlocks.
+- Enforce server-side channel membership and role checks (`OWNER` / `ADMIN` / `MEMBER`) on all channel/message APIs; never expose private channel existence or messages to non-members.
+- Preserve same-channel referential integrity for chat messages (`parent_message_id`) and read pointers (`last_read_message_id`) at both service and PostgreSQL composite-FK levels.
 
 ## Database Rules
 

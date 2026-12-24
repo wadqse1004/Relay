@@ -15,6 +15,8 @@ from app.routers.application_router import router as application_router
 from app.routers.common_code_router import router as common_code_router
 from app.routers.mention_router import router as mention_router
 from app.routers.notification_router import router as notification_router
+from app.routers.channel_router import router as channel_router
+from app.routers.message_router import router as message_router
 import app.models
 
 fastapi_app = FastAPI(
@@ -40,6 +42,8 @@ fastapi_app.include_router(application_router)
 fastapi_app.include_router(common_code_router)
 fastapi_app.include_router(mention_router)
 fastapi_app.include_router(notification_router)
+fastapi_app.include_router(channel_router)
+fastapi_app.include_router(message_router)
 
 
 @fastapi_app.get("/")

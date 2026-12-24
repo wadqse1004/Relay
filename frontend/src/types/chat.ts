@@ -1,0 +1,95 @@
+export type ChannelType = "PUBLIC" | "PRIVATE" | "DIRECT";
+
+export type ChannelRole = "OWNER" | "ADMIN" | "MEMBER";
+
+export type MessageType = "TEXT" | "SYSTEM";
+
+export type ChannelItem = {
+  id: number;
+  name: string;
+  description: string | null;
+  channel_type: ChannelType;
+  channel_type_name: string;
+  is_archived: boolean;
+  archived_at: string | null;
+  is_active: boolean;
+  member_count: number;
+  is_member: boolean;
+  my_role: ChannelRole | null;
+  created_by: number | null;
+  created_at: string;
+  updated_at: string;
+};
+
+export type ChannelCreateRequest = {
+  name: string;
+  description?: string | null;
+  channel_type?: Exclude<ChannelType, "DIRECT">;
+  member_ids?: number[];
+};
+
+export type ChannelListParams = {
+  channel_type?: ChannelType;
+  joined_only?: boolean;
+  include_archived?: boolean;
+};
+
+export type ChannelMemberItem = {
+  id: number;
+  channel_id: number;
+  user_id: number;
+  user_name: string;
+  employee_no: string;
+  department_name: string | null;
+  role: ChannelRole;
+  role_name: string;
+  joined_at: string;
+  last_read_message_id: number | null;
+  last_read_at: string | null;
+};
+
+export type ChannelMemberAddRequest = {
+  user_id?: number;
+  role?: Exclude<ChannelRole, "OWNER">;
+};
+
+export type ChannelMemberRemoveResponse = {
+  channel_id: number;
+  user_id: number;
+  removed: boolean;
+  left_at: string;
+};
+
+export type MessageItem = {
+  id: number;
+  channel_id: number;
+  sender_id: number;
+  sender_name: string;
+  sender_employee_no: string;
+  message_type: MessageType;
+  content: string;
+  parent_message_id: number | null;
+  is_edited: boolean;
+  edited_at: string | null;
+  is_deleted: boolean;
+  deleted_at: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+export type MessageCreateRequest = {
+  content: string;
+  parent_message_id?: number | null;
+};
+
+export type MessageListParams = {
+  limit?: number;
+  before_id?: number;
+  after_id?: number;
+};
+
+export type MessageListResponse = {
+  items: MessageItem[];
+  next_cursor: number | null;
+  has_more: boolean;
+};

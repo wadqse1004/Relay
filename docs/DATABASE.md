@@ -28,7 +28,7 @@ BIGINT GENERATED ALWAYS AS IDENTITY
 - Organization / Master (`departments`, `users`, `code_groups`, `common_codes`, `roles`, `user_roles`, `applications`)
 - Approval / Leave (`approval_documents`, `approval_lines`, `approval_histories`, `leave_requests`, `leave_balances`, `leave_adjustments`)
 - Issue Tracking (`issues`, `issue_comments`, `issue_histories`, `issue_attachments`)
-- Collaboration
+- Collaboration / Chat (`channels`, `channel_members`, `messages`, `message_reactions`)
 - Notification (`notifications`)
 - Audit
 
@@ -63,5 +63,34 @@ Common Code Seed: `database/seed/006_notification_seed.sql`
 ### Notification Common Code Groups
 
 - `NOTIFICATION_TYPE`: `ISSUE_MENTION`
+
+## Chat / Channel Domain
+
+DDL: `database/ddl/006_chat.sql`
+Common Code Seed: `database/seed/007_chat_seed.sql`
+
+### Tables
+
+- `channels`: 채팅 채널 마스터 (`name`, `description`, `channel_type_id` → `common_codes`, `is_archived`, `archived_at`, `is_active`, 감사 컬럼; `chk_channels_name_not_blank`)
+- `channel_members`: 채널-사용자 멤버십 및 읽음 위치 (`channel_id`, `user_id`, `role_id` → `common_codes`, `joined_at`, `left_at`, `last_read_message_id`, `last_read_at`, `is_active`; `UNIQUE (channel_id, user_id)`, 복합 FK `(channel_id, last_read_message_id) → messages(channel_id, id)`)
+- `messages`: 채널 메시지 (`channel_id`, `sender_id`, `message_type_id` → `common_codes`, `content`, `parent_message_id`, `is_edited`, `edited_at`, `is_deleted`, `deleted_at`, `is_active`; `UNIQUE (channel_id, id)`, 복합 FK `(channel_id, parent_message_id) → messages(channel_id, id)`, `chk_messages_content_valid` 1..4000자, `chk_messages_parent_not_self`)
+- `message_reactions`: 메시지 리액션 기반 테이블 (`message_id`, `user_id`, `emoji`, `is_active`; `UNIQUE (message_id, user_id, emoji)`, `chk_message_reactions_emoji_not_blank`)
+
+### Key Indexes
+
+- `idx_channels_type_active (channel_type_id, is_active)`
+- `idx_channels_active_archived (is_active, is_archived)`
+- `idx_channel_members_user_active (user_id, is_active)`
+- `idx_channel_members_channel_active (channel_id, is_active)`
+- `idx_messages_channel_created_id (channel_id, created_at DESC, id DESC)` (Cursor 페이지네이션용)
+- `idx_messages_channel_id_desc (channel_id, id DESC)`
+- `idx_messages_parent_id (parent_message_id) WHERE parent_message_id IS NOT NULL`
+- `idx_message_reactions_message_active (message_id, is_active)`
+
+### Chat Common Code Groups
+
+- `CHANNEL_TYPE`: `PUBLIC`, `PRIVATE`, `DIRECT`
+- `CHANNEL_ROLE`: `OWNER`, `ADMIN`, `MEMBER`
+- `MESSAGE_TYPE`: `TEXT`, `SYSTEM`
 
 
