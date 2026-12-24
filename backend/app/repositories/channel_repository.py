@@ -87,6 +87,55 @@ def find_active_channel_for_update(
     return db.scalar(stmt)
 
 
+def find_active_channel_for_share(
+    db: Session,
+    channel_id: int,
+) -> Channel | None:
+    stmt = (
+        select(Channel)
+        .where(
+            Channel.id == channel_id,
+            Channel.is_active.is_(True),
+        )
+        .with_for_update(read=True)
+    )
+    return db.scalar(stmt)
+
+
+def find_active_member_for_share(
+    db: Session,
+    channel_id: int,
+    user_id: int,
+) -> ChannelMember | None:
+    stmt = (
+        select(ChannelMember)
+        .where(
+            ChannelMember.channel_id == channel_id,
+            ChannelMember.user_id == user_id,
+            ChannelMember.is_active.is_(True),
+        )
+        .with_for_update(read=True)
+    )
+    return db.scalar(stmt)
+
+
+def find_active_member_for_update(
+    db: Session,
+    channel_id: int,
+    user_id: int,
+) -> ChannelMember | None:
+    stmt = (
+        select(ChannelMember)
+        .where(
+            ChannelMember.channel_id == channel_id,
+            ChannelMember.user_id == user_id,
+            ChannelMember.is_active.is_(True),
+        )
+        .with_for_update()
+    )
+    return db.scalar(stmt)
+
+
 def find_common_code_by_id(
     db: Session,
     code_id: int,
@@ -191,6 +240,7 @@ def find_visible_channels(
             func.coalesce(member_count_subq.c.member_count, 0).label("member_count"),
             my_member.id.label("my_member_id"),
             my_role_code.code.label("my_role"),
+            my_member.last_read_message_id.label("last_read_message_id"),
         )
         .join(type_code, type_code.id == Channel.channel_type_id)
         .outerjoin(

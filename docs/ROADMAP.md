@@ -360,10 +360,21 @@
 - [x] Frontend Day 23 UI 기반 모듈 추가 (`frontend/src/types/chat.ts`, `frontend/src/api/chat.ts`)
 - [x] Chat 통합·권한·동시 가입·복합 FK·페이지네이션 테스트 보존 (`backend/tests/test_chat_channel_and_messages.py`) 및 전체 MVP 회귀 검증 완료
 
+## Day 23 — Chat UI & Channel Management
+
+- [x] 마지막 멤버 탈퇴 시 채널 자동 보관(`is_archived=TRUE`, `archived_at` 기록)으로 관리자 없는 채널 방지
+- [x] `PATCH /api/channels/{channel_id}/read` 읽음 위치 갱신 API 구현 (`CurrentUser`, 동일 채널 메시지 검증, `(created_at, id)` 역행 방지, `FOR SHARE`/`FOR UPDATE` 동시성 제어)
+- [x] 메시지 작성 vs 멤버 강퇴 동시성 보강 (`channels FOR SHARE → channel_members FOR SHARE` 락 순서 통일) 및 병렬 테스트 추가
+- [x] `/chat` 라우트 및 Sidebar `채팅` 메뉴 연결, 책임 분리형 Chat UI 컴포넌트 9종 구현 (`ChatPage`, `ChannelSidebar`, `ChannelHeader`, `ChannelCreateModal`, `ChannelBrowseModal`, `ChannelMemberPanel`, `MessageList`, `MessageItem`, `MessageComposer`)
+- [x] 채널 생성/탐색/참여/초대/강퇴/자진 탈퇴(확인 UI 및 마지막 관리자 차단 안내), 보관 채널 읽기 전용 UI 구현
+- [x] `before_id` Cursor 기반 `이전 메시지 더 보기` + prepend 시 스크롤 위치 유지, 메시지 ID 중복 제거, 채널 전환 비동기 epoch 경쟁 조건 방어
+- [x] 한글 IME 조합 중 Enter 오동작 방지, Shift+Enter 줄바꿈, 공백/4000자 검증, 전송 실패 시 입력 보존, 안전한 텍스트 렌더링(XSS 방어)
+- [x] 채널 로드 및 메시지 전송 시 중복/역행 방지 읽음 위치 자동 갱신 연동 및 실패 격리
+- [x] Light / Dark Mode 스타일·반응형 레이아웃·Modal Escape 접근성 적용 및 Backend(30/30)·Frontend(22/22)·Chat UI/MVP E2E 전체 검증 완료
+
 ## Backlog (Post-MVP)
 
-- [ ] Day 23: Chat UI (채널 목록, 메시지 목록/입력, 멤버 관리)
-- [ ] Day 24: Socket.IO 실시간 채팅 (채널별 Room, commit 후 emit, 재연결 `after_id` 복구)
+- [ ] Day 24: Socket.IO 실시간 채팅 (채널별 Room, commit 후 emit, 재연결 `after_id` 복구, 채널별 미읽음 건수)
 - [ ] Day 25: 메시지 수정/삭제, 스레드(`parent_message_id`), 리액션(`message_reactions`)
 - [ ] `/users` 임직원 관리 CRUD
 - [ ] `/departments` 부서 관리 CRUD

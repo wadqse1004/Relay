@@ -25,6 +25,7 @@ class ChannelResponse(BaseModel):
     member_count: int
     is_member: bool
     my_role: str | None
+    last_read_message_id: int | None = None
     created_by: int | None
     created_at: datetime
     updated_at: datetime
@@ -56,3 +57,17 @@ class ChannelMemberRemoveResponse(BaseModel):
     user_id: int
     removed: bool
     left_at: datetime
+    channel_archived: bool = False
+
+
+class ChannelReadUpdateRequest(BaseModel):
+    message_id: int = Field(ge=1)
+    user_id: int | None = None
+
+
+class ChannelReadUpdateResponse(BaseModel):
+    channel_id: int
+    user_id: int
+    last_read_message_id: int
+    last_read_at: datetime
+    updated: bool

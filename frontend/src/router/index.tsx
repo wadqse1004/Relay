@@ -3,6 +3,7 @@ import { createBrowserRouter } from "react-router-dom";
 import ProtectedRoute from "../components/ProtectedRoute";
 import MainLayout from "../layouts/MainLayout";
 import ApprovalInboxPage from "../pages/ApprovalInboxPage";
+import ChatPage from "../pages/ChatPage";
 import ComingSoonPage from "../pages/ComingSoonPage";
 import DashboardPage from "../pages/DashboardPage";
 import IssuesPage from "../pages/IssuesPage";
@@ -37,6 +38,10 @@ export const router = createBrowserRouter([
       {
         path: "/issues",
         element: <IssuesPage />,
+      },
+      {
+        path: "/chat",
+        element: <ChatPage />,
       },
       {
         path: "/users",

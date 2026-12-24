@@ -64,12 +64,33 @@ def create_message(
     sender_id: int,
     request: MessageCreate,
 ) -> dict:
+    """
+    메시지 작성 vs 멤버 강퇴/탈퇴/채널 보관 동시성 제어:
+      - channels (FOR SHARE) -> channel_members (FOR SHARE) 순서로 락 획득
+      - 일반 메시지 동시 작성 간에는 서로 블로킹하지 않으며(FOR SHARE 호환),
+        멤버 강퇴/탈퇴(FOR UPDATE)와는 직렬화되어 강퇴 직후 무단 작성 방지
+    """
     try:
-        channel, _, _ = _assert_active_channel_member(
+        channel = channel_repository.find_active_channel_for_share(
+            db=db,
+            channel_id=channel_id,
+        )
+        if channel is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="채널을 찾을 수 없습니다.",
+            )
+
+        member = channel_repository.find_active_member_for_share(
             db=db,
             channel_id=channel_id,
             user_id=sender_id,
         )
+        if member is None:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="채널에 참여한 멤버만 메시지를 작성할 수 있습니다.",
+            )
 
         if channel.is_archived:
             raise HTTPException(

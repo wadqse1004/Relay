@@ -16,6 +16,7 @@ export type ChannelItem = {
   member_count: number;
   is_member: boolean;
   my_role: ChannelRole | null;
+  last_read_message_id: number | null;
   created_by: number | null;
   created_at: string;
   updated_at: string;
@@ -58,6 +59,19 @@ export type ChannelMemberRemoveResponse = {
   user_id: number;
   removed: boolean;
   left_at: string;
+  channel_archived: boolean;
+};
+
+export type ChannelReadUpdateRequest = {
+  message_id: number;
+};
+
+export type ChannelReadUpdateResponse = {
+  channel_id: number;
+  user_id: number;
+  last_read_message_id: number;
+  last_read_at: string;
+  updated: boolean;
 };
 
 export type MessageItem = {

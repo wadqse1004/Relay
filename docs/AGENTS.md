@@ -56,6 +56,8 @@ Database:
 - Acquire PostgreSQL row locks in a consistent order (`approval_documents` → `approval_lines` → `leave_balances` with `FOR UPDATE`) during approval/leave state changes to prevent race conditions and deadlocks.
 - Enforce server-side channel membership and role checks (`OWNER` / `ADMIN` / `MEMBER`) on all channel/message APIs; never expose private channel existence or messages to non-members.
 - Preserve same-channel referential integrity for chat messages (`parent_message_id`) and read pointers (`last_read_message_id`) at both service and PostgreSQL composite-FK levels.
+- Keep chat read pointers (`PATCH /api/channels/{channel_id}/read`) monotonic by `(created_at, id)` and auto-archive channels when the last active member leaves to prevent managerless channels.
+- Never render user-authored chat messages as raw HTML; guard Enter-to-send against active IME composition and guard channel switches against stale async responses.
 
 ## Database Rules
 

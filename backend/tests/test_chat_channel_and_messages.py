@@ -16,8 +16,9 @@ import uvicorn
 from app.core.database import Base, SessionLocal, engine
 from app.core.security import create_access_token, hash_password
 from app.main import app as asgi_app
-from app.schemas.channel import ChannelMemberAddRequest
-from app.services import channel_service
+from app.schemas.channel import ChannelMemberAddRequest, ChannelReadUpdateRequest
+from app.schemas.message import MessageCreate
+from app.services import channel_service, message_service
 
 
 def _find_free_port() -> int:
@@ -779,6 +780,228 @@ class ChatChannelAndMessageTest(unittest.TestCase):
             token=self.dev_token,
         )
         self.assertEqual(status, 400)
+
+    def test_07_last_member_leave_auto_archives_and_blocks_managerless_join(self) -> None:
+        status, ch = _http_request(
+            self.base_url,
+            "POST",
+            "/api/channels",
+            token=self.dev_token,
+            body={"name": "자동보관-검증-채널", "channel_type": "PUBLIC"},
+        )
+        self.assertEqual(status, 201)
+        ch_id = int(ch["id"])
+        self.created_channel_ids.append(ch_id)
+
+        # Last member (OWNER) leaves -> auto-archived!
+        status, leave_res = _http_request(
+            self.base_url,
+            "DELETE",
+            f"/api/channels/{ch_id}/members/2",
+            token=self.dev_token,
+        )
+        self.assertEqual(status, 200)
+        self.assertTrue(leave_res["removed"])
+        self.assertTrue(leave_res["channel_archived"])
+
+        # Another user attempting to self-join the auto-archived public channel -> 400 (prevents managerless channel!)
+        status, _ = _http_request(
+            self.base_url,
+            "POST",
+            f"/api/channels/{ch_id}/members",
+            token=self.hong_token,
+            body={},
+        )
+        self.assertEqual(status, 400)
+
+        with SessionLocal() as db:
+            row = db.execute(
+                sa.text("SELECT is_archived, archived_at FROM channels WHERE id = :id"),
+                {"id": ch_id},
+            ).mappings().first()
+            self.assertTrue(row["is_archived"])
+            self.assertIsNotNone(row["archived_at"])
+
+    def test_08_read_position_update_non_regression_and_concurrency(self) -> None:
+        status, ch1 = _http_request(
+            self.base_url,
+            "POST",
+            "/api/channels",
+            token=self.dev_token,
+            body={"name": "읽음위치-채널1", "channel_type": "PUBLIC", "member_ids": [3]},
+        )
+        self.assertEqual(status, 201)
+        ch1_id = int(ch1["id"])
+        self.created_channel_ids.append(ch1_id)
+
+        status, ch2 = _http_request(
+            self.base_url,
+            "POST",
+            "/api/channels",
+            token=self.dev_token,
+            body={"name": "읽음위치-채널2", "channel_type": "PUBLIC"},
+        )
+        self.assertEqual(status, 201)
+        ch2_id = int(ch2["id"])
+        self.created_channel_ids.append(ch2_id)
+
+        # Create 3 messages in ch1 and 1 message in ch2
+        msg_ids: list[int] = []
+        for idx in range(3):
+            status, m = _http_request(
+                self.base_url,
+                "POST",
+                f"/api/channels/{ch1_id}/messages",
+                token=self.dev_token,
+                body={"content": f"읽음 테스트 메시지 {idx + 1}"},
+            )
+            self.assertEqual(status, 201)
+            msg_ids.append(int(m["id"]))
+
+        status, ch2_msg = _http_request(
+            self.base_url,
+            "POST",
+            f"/api/channels/{ch2_id}/messages",
+            token=self.dev_token,
+            body={"content": "다른 채널 메시지"},
+        )
+        self.assertEqual(status, 201)
+        ch2_msg_id = int(ch2_msg["id"])
+
+        # Non-member(admin=1) cannot update read position -> 403
+        status, _ = _http_request(
+            self.base_url,
+            "PATCH",
+            f"/api/channels/{ch1_id}/read",
+            token=self.admin_token,
+            body={"message_id": msg_ids[0]},
+        )
+        self.assertEqual(status, 403)
+
+        # user_id spoofing -> 403
+        status, _ = _http_request(
+            self.base_url,
+            "PATCH",
+            f"/api/channels/{ch1_id}/read",
+            token=self.hong_token,
+            body={"message_id": msg_ids[0], "user_id": 2},
+        )
+        self.assertEqual(status, 403)
+
+        # Cross-channel message_id -> 400
+        status, _ = _http_request(
+            self.base_url,
+            "PATCH",
+            f"/api/channels/{ch1_id}/read",
+            token=self.hong_token,
+            body={"message_id": ch2_msg_id},
+        )
+        self.assertEqual(status, 400)
+
+        # Advance to msg_ids[1] -> updated=True
+        status, r1 = _http_request(
+            self.base_url,
+            "PATCH",
+            f"/api/channels/{ch1_id}/read",
+            token=self.hong_token,
+            body={"message_id": msg_ids[1]},
+        )
+        self.assertEqual(status, 200)
+        self.assertTrue(r1["updated"])
+        self.assertEqual(r1["last_read_message_id"], msg_ids[1])
+
+        # Attempting to move backward to msg_ids[0] -> updated=False, stays at msg_ids[1]
+        status, r2 = _http_request(
+            self.base_url,
+            "PATCH",
+            f"/api/channels/{ch1_id}/read",
+            token=self.hong_token,
+            body={"message_id": msg_ids[0]},
+        )
+        self.assertEqual(status, 200)
+        self.assertFalse(r2["updated"])
+        self.assertEqual(r2["last_read_message_id"], msg_ids[1])
+
+        # Concurrent read updates for msg_ids[0], msg_ids[1], msg_ids[2] -> DB converges to latest msg_ids[2]!
+        barrier = threading.Barrier(3)
+
+        def read_worker(target_mid: int) -> int:
+            with SessionLocal() as db:
+                barrier.wait(timeout=5)
+                res = channel_service.update_read_position(
+                    db=db,
+                    channel_id=ch1_id,
+                    user_id=2,
+                    request=ChannelReadUpdateRequest(message_id=target_mid),
+                )
+                return int(res["last_read_message_id"])
+
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            list(pool.map(read_worker, msg_ids))
+
+        with SessionLocal() as db:
+            final_read = db.execute(
+                sa.text(
+                    "SELECT last_read_message_id FROM channel_members "
+                    "WHERE channel_id = :cid AND user_id = 2"
+                ),
+                {"cid": ch1_id},
+            ).scalar()
+            self.assertEqual(final_read, msg_ids[2])
+
+    def test_09_parallel_message_write_vs_member_kick_concurrency(self) -> None:
+        status, ch = _http_request(
+            self.base_url,
+            "POST",
+            "/api/channels",
+            token=self.dev_token,
+            body={"name": "강퇴동시성-채널", "channel_type": "PUBLIC", "member_ids": [3]},
+        )
+        self.assertEqual(status, 201)
+        ch_id = int(ch["id"])
+        self.created_channel_ids.append(ch_id)
+
+        barrier = threading.Barrier(2)
+
+        def run_race(action: str) -> tuple[str, bool, int]:
+            with SessionLocal() as db:
+                barrier.wait(timeout=5)
+                try:
+                    if action == "kick":
+                        channel_service.remove_channel_member(
+                            db=db,
+                            channel_id=ch_id,
+                            actor_id=2,
+                            target_user_id=3,
+                        )
+                        return action, True, 200
+                    else:
+                        message_service.create_message(
+                            db=db,
+                            channel_id=ch_id,
+                            sender_id=3,
+                            request=MessageCreate(content="강퇴 동시성 테스트 메시지"),
+                        )
+                        return action, True, 201
+                except HTTPException as exc:
+                    return action, False, exc.status_code
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = dict((r[0], (r[1], r[2])) for r in pool.map(run_race, ["kick", "send"]))
+
+        # Kick always succeeds cleanly; send either committed strictly before kick (201) or was rejected after kick (403)
+        self.assertTrue(results["kick"][0])
+        self.assertIn(results["send"][1], (201, 403))
+
+        # After kick has committed, any subsequent message send MUST be rejected with 403
+        status, _ = _http_request(
+            self.base_url,
+            "POST",
+            f"/api/channels/{ch_id}/messages",
+            token=self.hong_token,
+            body={"content": "강퇴 완료 후 작성 시도"},
+        )
+        self.assertEqual(status, 403)
 
 
 if __name__ == "__main__":

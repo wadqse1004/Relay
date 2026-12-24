@@ -6,6 +6,7 @@ import type {
   ChannelMemberAddRequest,
   ChannelMemberItem,
   ChannelMemberRemoveResponse,
+  ChannelReadUpdateResponse,
   MessageCreateRequest,
   MessageItem,
   MessageListParams,
@@ -61,6 +62,17 @@ export async function removeChannelMember(
 ): Promise<ChannelMemberRemoveResponse> {
   const response = await apiClient.delete<ChannelMemberRemoveResponse>(
     `/api/channels/${channelId}/members/${userId}`
+  );
+  return response.data;
+}
+
+export async function updateChannelReadPosition(
+  channelId: number,
+  messageId: number
+): Promise<ChannelReadUpdateResponse> {
+  const response = await apiClient.patch<ChannelReadUpdateResponse>(
+    `/api/channels/${channelId}/read`,
+    { message_id: messageId }
   );
   return response.data;
 }

@@ -9,6 +9,8 @@ from app.schemas.channel import (
     ChannelMemberAddRequest,
     ChannelMemberRemoveResponse,
     ChannelMemberResponse,
+    ChannelReadUpdateRequest,
+    ChannelReadUpdateResponse,
     ChannelResponse,
 )
 from app.services import channel_service
@@ -129,4 +131,28 @@ def remove_channel_member(
         channel_id=channel_id,
         actor_id=current_user.id,
         target_user_id=user_id,
+    )
+
+
+@router.patch(
+    "/{channel_id}/read",
+    response_model=ChannelReadUpdateResponse,
+)
+def update_read_position(
+    channel_id: int,
+    request: ChannelReadUpdateRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    if request.user_id is not None and request.user_id != current_user.id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="타인의 읽음 위치를 갱신할 수 없습니다.",
+        )
+
+    return channel_service.update_read_position(
+        db=db,
+        channel_id=channel_id,
+        user_id=current_user.id,
+        request=request,
     )

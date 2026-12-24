@@ -33,6 +33,10 @@ export default function Sidebar() {
             <NavLink to="/issues">이슈 관리</NavLink>
           </li>
 
+          <li>
+            <NavLink to="/chat">채팅</NavLink>
+          </li>
+
           <li className="sidebar-menu-disabled" aria-disabled="true">
             <span>Users</span>
             <small className="sidebar-soon-badge">준비 중</small>

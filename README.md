@@ -8,7 +8,7 @@
 - **연차 / 전자결재**: 연차 잔액 조회, 휴가 신청, 순차 결재함 조회, 승인/반려, PostgreSQL Row-Level Lock 기반 동시성·원자성 보장
 - **이슈 관리**: 이슈 등록, 동적 공통코드 필터/조회, `PATCH /api/issues/{issue_id}` 상태·담당자·우선순위 변경, 상태 전이 규칙 및 `issue_histories` 변경 이력, 댓글 및 내부 메모(`is_internal`)
 - **멘션 / 실시간 알림**: `USER` / `DEPARTMENT` / `ALL` 멘션 Autocomplete, JWT 인증 Socket.IO 사용자별 Room(`user:{user_id}`), 실시간 알림 Bell/Dropdown, 단건/전체 읽음, 오프라인 재연결 REST 복구, 전체 미읽음 건수(`99+`)
-- **채팅 / 채널 기반 (Day 22)**: `channels`, `channel_members`, `messages`, `message_reactions` DB/ORM, Channel REST API (`POST/GET /api/channels`, `GET /api/channels/{id}`, `GET/POST/DELETE /api/channels/{id}/members`), Message REST API (`POST/GET /api/channels/{id}/messages`, `(created_at, id)` Cursor 페이지네이션), Frontend API 기반 (`types/chat.ts`, `api/chat.ts`)
+- **채팅 / 채널 (Day 22–23)**: `channels`, `channel_members`, `messages`, `message_reactions` DB/ORM, Channel/Message/Read REST API (`PATCH /api/channels/{id}/read`, 마지막 멤버 탈퇴 시 자동 보관, `FOR SHARE`/`FOR UPDATE` 동시성 제어), `/chat` Slack 스타일 채팅 UI (채널 생성/탐색/참여/초대/강퇴/탈퇴, Cursor 이전 메시지 로드 및 스크롤 유지, 한글 IME 방어, 읽음 위치 자동 갱신, Light/Dark Mode)
 - **Backlog (미구현 메뉴)**: `/users`, `/departments` (사이드바 `준비 중` 표시 및 안내 페이지 연결)
 
 ## Tech Stack
@@ -85,7 +85,7 @@ npm run dev
 ## 테스트 실행 방법
 
 ### Backend 통합 / 권한 / Socket.IO / 동시성 / 채팅 테스트
-PostgreSQL `Relay` 컨테이너가 실행 중이어야 하며, 테스트 생성 데이터는 종료 시 자동 정리됩니다 (`backend/tests/` 5개 스위트, 27개 테스트).
+PostgreSQL `Relay` 컨테이너가 실행 중이어야 하며, 테스트 생성 데이터는 종료 시 자동 정리됩니다 (`backend/tests/` 5개 스위트, 30개 테스트).
 ```bash
 cd backend
 .venv/bin/python -m compileall -q app tests
@@ -93,6 +93,7 @@ cd backend
 ```
 
 ### Frontend 단위 테스트 / 정적 검사 / 빌드
+`vitest` 5개 테스트 파일(22개 테스트), ESLint, TypeScript + Vite Build를 실행합니다.
 ```bash
 cd frontend
 npm test
@@ -103,7 +104,11 @@ npm run build
 ### 다중 브라우저 E2E 테스트
 PostgreSQL `Relay` 컨테이너 실행 및 Google Chrome 설치(`CHROME_BIN`으로 경로 지정 가능)가 필요합니다.
 ```bash
+# 기존 MVP 통합 E2E (연차/결재/이슈/멘션/알림/권한/회귀)
 backend/.venv/bin/python tests/e2e/test_mvp_e2e.py
+
+# 채팅 UI & 채널 관리 E2E (공개/비공개 채널, 초대/탈퇴, 페이지네이션, 읽음 위치, Light/Dark)
+backend/.venv/bin/python tests/e2e/test_chat_ui_e2e.py
 ```
 
 ## 남은 기술부채 (운영 배포 전 검토 대상)

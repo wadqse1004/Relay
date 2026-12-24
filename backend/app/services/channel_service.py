@@ -6,10 +6,11 @@ from sqlalchemy.orm import Session
 
 from app.models.channel import Channel
 from app.models.channel_member import ChannelMember
-from app.repositories import channel_repository
+from app.repositories import channel_repository, message_repository
 from app.schemas.channel import (
     ChannelCreate,
     ChannelMemberAddRequest,
+    ChannelReadUpdateRequest,
 )
 
 
@@ -28,6 +29,7 @@ def _serialize_channel(
     member_count: int,
     is_member: bool,
     my_role: str | None,
+    last_read_message_id: int | None = None,
 ) -> dict:
     return {
         "id": channel.id,
@@ -41,6 +43,7 @@ def _serialize_channel(
         "member_count": member_count,
         "is_member": is_member,
         "my_role": my_role,
+        "last_read_message_id": last_read_message_id,
         "created_by": channel.created_by,
         "created_at": channel.created_at,
         "updated_at": channel.updated_at,
@@ -229,6 +232,7 @@ def get_channels(
             member_count=int(member_count),
             is_member=my_member_id is not None,
             my_role=my_role,
+            last_read_message_id=last_read_message_id,
         )
         for (
             channel,
@@ -237,6 +241,7 @@ def get_channels(
             member_count,
             my_member_id,
             my_role,
+            last_read_message_id,
         ) in rows
     ]
 
@@ -272,6 +277,9 @@ def get_channel(
         member_count=member_count,
         is_member=membership is not None,
         my_role=membership[1] if membership is not None else None,
+        last_read_message_id=(
+            membership[0].last_read_message_id if membership is not None else None
+        ),
     )
 
 
@@ -552,6 +560,16 @@ def remove_channel_member(
         target_member.updated_by = actor_id
         target_member.updated_at = now
 
+        # 마지막 1인 탈퇴 시 관리자 없는 채널이 되는 것을 방지하기 위해 자동 보관 처리
+        remaining_active_count = len(active_members) - 1
+        channel_archived = False
+        if remaining_active_count == 0:
+            channel.is_archived = True
+            channel.archived_at = now
+            channel.updated_by = actor_id
+            channel.updated_at = now
+            channel_archived = True
+
         db.commit()
 
         return {
@@ -559,6 +577,7 @@ def remove_channel_member(
             "user_id": target_user_id,
             "removed": True,
             "left_at": now,
+            "channel_archived": channel_archived,
         }
 
     except HTTPException:
@@ -571,4 +590,102 @@ def remove_channel_member(
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="채널 멤버 탈퇴/제거 중 오류가 발생했습니다.",
+        )
+
+
+def update_read_position(
+    db: Session,
+    channel_id: int,
+    user_id: int,
+    request: ChannelReadUpdateRequest,
+) -> dict:
+    """
+    동시 읽음 위치 갱신 및 역행 방지:
+      1. channels (FOR SHARE) -> channel_members (FOR UPDATE) 일관된 락 순서
+      2. 동일 채널 내 활성 메시지인지 검증
+      3. (created_at, id) 튜플 비교로 기존 읽음 위치보다 최신인 경우에만 전진 갱신
+    """
+    try:
+        channel = channel_repository.find_active_channel_for_share(
+            db, channel_id
+        )
+        if channel is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="채널을 찾을 수 없습니다.",
+            )
+
+        member = channel_repository.find_active_member_for_update(
+            db, channel_id, user_id
+        )
+        if member is None:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="채널에 참여한 멤버만 읽음 위치를 갱신할 수 있습니다.",
+            )
+
+        target_message = message_repository.find_active_message_in_channel(
+            db=db,
+            channel_id=channel_id,
+            message_id=request.message_id,
+        )
+        if target_message is None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="현재 채널에 존재하는 메시지만 읽음 위치로 지정할 수 있습니다.",
+            )
+
+        should_advance = True
+        if member.last_read_message_id is not None:
+            if member.last_read_message_id == target_message.id:
+                should_advance = False
+            else:
+                current_read_msg = (
+                    message_repository.find_active_message_in_channel(
+                        db=db,
+                        channel_id=channel_id,
+                        message_id=member.last_read_message_id,
+                    )
+                )
+                if current_read_msg is not None and (
+                    (target_message.created_at, target_message.id)
+                    <= (current_read_msg.created_at, current_read_msg.id)
+                ):
+                    should_advance = False
+
+        now = datetime.now()
+        if should_advance:
+            member.last_read_message_id = target_message.id
+            member.last_read_at = now
+            member.updated_by = user_id
+            member.updated_at = now
+            db.commit()
+            db.refresh(member)
+            return {
+                "channel_id": channel_id,
+                "user_id": user_id,
+                "last_read_message_id": member.last_read_message_id,
+                "last_read_at": member.last_read_at,
+                "updated": True,
+            }
+
+        db.commit()
+        return {
+            "channel_id": channel_id,
+            "user_id": user_id,
+            "last_read_message_id": member.last_read_message_id,
+            "last_read_at": member.last_read_at or now,
+            "updated": False,
+        }
+
+    except HTTPException:
+        db.rollback()
+        raise
+
+    except Exception as e:
+        db.rollback()
+        print("UPDATE READ POSITION ERROR:", repr(e))
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="읽음 위치 갱신 중 오류가 발생했습니다.",
         )
