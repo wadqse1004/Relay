@@ -18,6 +18,10 @@ class NotificationResponse(BaseModel):
     created_at: datetime
 
 
+class NotificationUnreadCountResponse(BaseModel):
+    unread_count: int
+
+
 class NotificationReadResponse(BaseModel):
     id: int
     recipient_id: int

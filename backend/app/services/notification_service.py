@@ -142,6 +142,31 @@ def get_notifications(
     return [_serialize_notification_row(row) for row in rows]
 
 
+def get_unread_notification_count(
+    db: Session,
+    recipient_id: int,
+) -> dict:
+    recipient = notification_repository.find_active_user_by_id(
+        db=db,
+        user_id=recipient_id,
+    )
+
+    if recipient is None:
+        raise HTTPException(
+            status_code=400,
+            detail="유효하지 않은 수신자입니다.",
+        )
+
+    unread_count = notification_repository.count_unread_notifications_by_recipient(
+        db=db,
+        recipient_id=recipient_id,
+    )
+
+    return {
+        "unread_count": unread_count,
+    }
+
+
 def mark_notification_read(
     db: Session,
     notification_id: int,

@@ -11,7 +11,7 @@ class ApprovalLineCreate(BaseModel):
 
 class ApprovalDocumentCreate(BaseModel):
     document_type_id: int
-    requester_id: int
+    requester_id: int | None = None
     title: str
     approvers: list[ApprovalLineCreate]
 
@@ -41,7 +41,7 @@ class ApprovalDocumentResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 class ApprovalActionRequest(BaseModel):
-    approver_id: int
+    approver_id: int | None = None
     comment: str | None = None
 
 class ApprovalInboxItemResponse(BaseModel):

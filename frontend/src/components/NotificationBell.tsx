@@ -1,10 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 
-import {
-  getTemporaryCurrentUserId,
-  useNotifications,
-} from "../hooks/useNotifications";
+import { useAuth } from "../hooks/useAuth";
+import { useNotifications } from "../hooks/useNotifications";
 import type { NotificationItem } from "../types/notification";
 
 function formatNotificationTime(value: string): string {
@@ -25,7 +23,7 @@ function formatNotificationTime(value: string): string {
 
 export default function NotificationBell() {
   const navigate = useNavigate();
-  const [recipientId] = useState<number>(() => getTemporaryCurrentUserId());
+  const { user, accessToken } = useAuth();
   const [isOpen, setIsOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement | null>(null);
 
@@ -35,9 +33,10 @@ export default function NotificationBell() {
     isLoading,
     errorMessage,
     isMarkingAll,
+    refresh,
     markAsRead,
     markAllAsRead,
-  } = useNotifications(recipientId);
+  } = useNotifications(user?.id ?? null, accessToken);
 
   useEffect(() => {
     if (!isOpen) {
@@ -68,6 +67,15 @@ export default function NotificationBell() {
     };
   }, [isOpen]);
 
+  const handleToggleDropdown = () => {
+    const nextOpen = !isOpen;
+    setIsOpen(nextOpen);
+
+    if (nextOpen) {
+      void refresh();
+    }
+  };
+
   const handleNotificationClick = async (item: NotificationItem) => {
     if (!item.is_read) {
       const ok = await markAsRead(item);
@@ -89,7 +97,7 @@ export default function NotificationBell() {
       <button
         type="button"
         className="notification-bell-button"
-        onClick={() => setIsOpen((prev) => !prev)}
+        onClick={handleToggleDropdown}
         aria-label={
           unreadCount > 0 ? `알림 (${unreadCount}건 미읽음)` : "알림"
         }

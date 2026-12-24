@@ -1595,5 +1595,34 @@ a {
   color: var(--text-secondary);
 }
 
+/* Auth Loading & Header User Info */
+
+.auth-loading-screen {
+  min-height: 100vh;
+  display: grid;
+  place-items: center;
+  background: var(--bg-primary);
+  color: var(--text-secondary);
+  font-size: 14px;
+}
+
+.header-user-info {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--text-primary);
+}
+
+.header-user-info span {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.mention-chip-dept {
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
 
 

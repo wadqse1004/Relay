@@ -1,19 +1,19 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
-
 import { RouterProvider } from "react-router-dom";
 
-import { router } from "./router";
+import AuthProvider from "./contexts/AuthProvider";
 import ThemeProvider from "./contexts/ThemeProvider";
+import { router } from "./router";
 
 import "/index.css";
 
-ReactDOM.createRoot(
-  document.getElementById("root")!
-).render(
+ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
     <ThemeProvider>
-      <RouterProvider router={router} />
+      <AuthProvider>
+        <RouterProvider router={router} />
+      </AuthProvider>
     </ThemeProvider>
   </React.StrictMode>
 );

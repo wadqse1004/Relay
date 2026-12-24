@@ -323,6 +323,19 @@
 - [x] `Header` 알림 Bell 배치 및 로그아웃 시 Socket 연결 정리
 - [x] Light / Dark 테마 스타일 적용, 다중 탭 실시간 수신/격리·오프라인/실패 복원력·기존 페이지 회귀 E2E 및 `lint`/`build` 검증
 
+## Day 20 — Mention / Notification Integration
+
+- [x] `Role` / `UserRole` ORM 모델 추가 및 JWT Access Token 검증 (`decode_access_token`, `authenticate_access_token`, `get_current_user`) 구현
+- [x] `GET /api/auth/me` 구현 (비밀번호/해시 제외, 부서명 및 활성 역할 목록 포함) 및 비활성 사용자 로그인·API 접근 차단
+- [x] `AuthContext` / `AuthProvider` / `useAuth` 구현 및 Axios `Authorization: Bearer` 요청·401 응답 인터셉터 구성
+- [x] `ProtectedRoute` 개선 (모듈 로드 1회 평가 제거, 인증 초기화 중 loading 처리, 로그인/로그아웃 즉시 반영, 만료 토큰 차단)
+- [x] Leave / Approval / Issue / Mention / Notification 및 기존 조회 API(`users`, `departments`, `applications`, `common-codes`) `CurrentUser` 연동 및 타인 ID 위조 차단
+- [x] 프론트엔드 사용자 ID 하드코딩(`CURRENT_REPORTER_ID`, 임시 `approverId`/`userId`, `getTemporaryCurrentUserId`, `relay_temp_user_id`) 전면 제거
+- [x] Socket.IO 핸드셰이크 JWT 인증 전환 (REST 공통 검증 재사용, `auth.user_id`/query string `user_id` 제거, 연결 중 만료 세션 emit 전 차단)
+- [x] `GET /api/notifications/unread-count` 추가 및 `useNotifications` 재연결 REST 복구·전체 미읽음 건수(`99+`)·읽음 상태 race condition 정합성 개선
+- [x] `IssueDetailPanel` span 기반 Mention 추적(`mentionTracker.ts`) 및 칩 부서명 표시로 동명이인·본문 편집·삭제 오전송 방지
+- [x] 재실행 가능한 Backend/Socket.IO 통합 테스트 보존 (`backend/tests/`), 다중 브라우저 E2E·보안·회귀·`py_compile`·`lint`·`build` 검증 완료
+
 
 
 

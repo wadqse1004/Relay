@@ -1,18 +1,12 @@
-import {
-  createBrowserRouter,
-  Navigate,
-} from "react-router-dom";
+import { createBrowserRouter } from "react-router-dom";
 
+import ProtectedRoute from "../components/ProtectedRoute";
 import MainLayout from "../layouts/MainLayout";
-import DashboardPage from "../pages/DashboardPage";
-import LoginPage from "../pages/LoginPage";
-import LeavePage from "../pages/LeavePage";
 import ApprovalInboxPage from "../pages/ApprovalInboxPage";
+import DashboardPage from "../pages/DashboardPage";
 import IssuesPage from "../pages/IssuesPage";
-
-const isAuthenticated = () => {
-  return Boolean(localStorage.getItem("access_token"));
-};
+import LeavePage from "../pages/LeavePage";
+import LoginPage from "../pages/LoginPage";
 
 export const router = createBrowserRouter([
   {
@@ -21,10 +15,10 @@ export const router = createBrowserRouter([
   },
   {
     path: "/",
-    element: isAuthenticated() ? (
-      <MainLayout />
-    ) : (
-      <Navigate to="/login" replace />
+    element: (
+      <ProtectedRoute>
+        <MainLayout />
+      </ProtectedRoute>
     ),
     children: [
       {

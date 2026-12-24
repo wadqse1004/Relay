@@ -2,8 +2,8 @@ import { apiClient } from "./client";
 import type {
   LeaveBalance,
   LeaveRequestCreate,
-  LeaveRequestResponse,
   LeaveRequestListItem,
+  LeaveRequestResponse,
   LeaveTypeOption,
 } from "../types/leave";
 
@@ -27,14 +27,12 @@ export async function createLeaveRequest(
 }
 
 export async function getLeaveBalance(
-  userId: number,
   year: number
 ): Promise<LeaveBalance> {
   const response = await apiClient.get<LeaveBalance>(
-    `/api/leaves/balance`,
+    "/api/leaves/balance",
     {
       params: {
-        user_id: userId,
         year,
       },
     }
@@ -43,18 +41,10 @@ export async function getLeaveBalance(
   return response.data;
 }
 
-export async function getLeaveRequests(
-  userId: number
-): Promise<LeaveRequestListItem[]> {
-  const response =
-    await apiClient.get<LeaveRequestListItem[]>(
-      "/api/leaves",
-      {
-        params: {
-          user_id: userId,
-        },
-      }
-    );
+export async function getLeaveRequests(): Promise<LeaveRequestListItem[]> {
+  const response = await apiClient.get<LeaveRequestListItem[]>(
+    "/api/leaves"
+  );
 
   return response.data;
 }

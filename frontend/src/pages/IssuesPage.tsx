@@ -20,10 +20,6 @@ import type {
   IssueUserOption,
 } from "../types/issue";
 
-// TODO: JWT 기반 로그인 사용자 정보 연동 전 임시 하드코딩
-// LeavePage.tsx와 동일하게 기본 테스트 사원(홍길동, id=3)을 사용
-const CURRENT_REPORTER_ID = 3;
-
 // 공통코드 조회 API 미도입 단계이므로 백엔드 common_codes.code 값 기준 상수 정의
 const ISSUE_TYPE_OPTIONS: { code: IssueTypeCode; name: string }[] = [
   { code: "BUG", name: "버그" },
@@ -249,7 +245,6 @@ export default function IssuesPage() {
         priority,
         title: title.trim(),
         description: description.trim(),
-        reporter_id: CURRENT_REPORTER_ID,
         assignee_id: assigneeId ? Number(assigneeId) : null,
         due_date: dueDate || null,
       };
@@ -596,7 +591,6 @@ export default function IssuesPage() {
         <IssueDetailPanel
           key={selectedIssueId}
           issueId={selectedIssueId}
-          currentUserId={CURRENT_REPORTER_ID}
           onClose={() => handleSelectIssue(null)}
         />
       )}

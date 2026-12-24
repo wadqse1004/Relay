@@ -95,6 +95,7 @@ def _resolve_common_code_id(
 
 def create_issue(
     db: Session,
+    reporter_id: int,
     request: IssueCreate,
 ) -> dict:
     try:
@@ -137,7 +138,7 @@ def create_issue(
 
         reporter = issue_repository.find_user_by_id(
             db=db,
-            user_id=request.reporter_id,
+            user_id=reporter_id,
         )
 
         if reporter is None:
@@ -169,15 +170,15 @@ def create_issue(
             priority_id=priority_id,
             title=request.title.strip(),
             description=request.description.strip(),
-            reporter_id=request.reporter_id,
+            reporter_id=reporter_id,
             assignee_id=request.assignee_id,
             due_date=request.due_date,
             resolved_at=None,
             closed_at=None,
             is_active=True,
-            created_by=request.reporter_id,
+            created_by=reporter_id,
             created_at=now,
-            updated_by=request.reporter_id,
+            updated_by=reporter_id,
             updated_at=now,
         )
 
@@ -185,7 +186,7 @@ def create_issue(
 
         history = IssueHistory(
             issue_id=issue.id,
-            actor_id=request.reporter_id,
+            actor_id=reporter_id,
             action_type="CREATE",
             field_name=None,
             old_value=None,
@@ -327,6 +328,7 @@ def _serialize_issue_history_row(row) -> dict:
 def create_issue_comment(
     db: Session,
     issue_id: int,
+    author_id: int,
     request: IssueCommentCreate,
 ) -> dict:
     try:
@@ -351,7 +353,7 @@ def create_issue_comment(
 
         author = issue_repository.find_user_by_id(
             db=db,
-            user_id=request.author_id,
+            user_id=author_id,
         )
 
         if author is None:
@@ -362,7 +364,7 @@ def create_issue_comment(
 
         mentioned_user_ids = mention_service.resolve_mention_recipients(
             db=db,
-            author_id=request.author_id,
+            author_id=author_id,
             mentions=request.mentions,
         )
 
@@ -370,13 +372,13 @@ def create_issue_comment(
 
         comment = IssueComment(
             issue_id=issue.id,
-            author_id=request.author_id,
+            author_id=author_id,
             content=content,
             is_internal=request.is_internal,
             is_active=True,
-            created_by=request.author_id,
+            created_by=author_id,
             created_at=now,
-            updated_by=request.author_id,
+            updated_by=author_id,
             updated_at=now,
         )
 

@@ -5,7 +5,7 @@ from pydantic import BaseModel, ConfigDict
 
 
 class LeaveRequestCreate(BaseModel):
-    user_id: int
+    user_id: int | None = None
     leave_type_id: int
     start_date: date
     end_date: date

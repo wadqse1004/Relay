@@ -26,7 +26,6 @@ export type IssueCreateRequest = {
   priority: IssuePriorityCode;
   title: string;
   description: string;
-  reporter_id: number;
   assignee_id?: number | null;
   due_date?: string | null;
 };
@@ -84,7 +83,6 @@ export type IssueDetailResponse = IssueListItem & {
 };
 
 export type IssueCommentCreateRequest = {
-  author_id: number;
   content: string;
   is_internal?: boolean;
   mentions?: MentionInput[];

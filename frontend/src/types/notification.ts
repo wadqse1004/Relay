@@ -14,10 +14,12 @@ export type NotificationItem = {
 };
 
 export type NotificationListParams = {
-  // TODO: JWT CurrentUser 연동 전 임시 파라미터
-  recipient_id: number;
   unread_only?: boolean;
   limit?: number;
+};
+
+export type NotificationUnreadCountResponse = {
+  unread_count: number;
 };
 
 export type NotificationReadResponse = {

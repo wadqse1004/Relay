@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
 from app.models.code_group import CodeGroup
@@ -93,6 +93,22 @@ def find_notifications_by_recipient(
     )
 
     return db.execute(stmt).all()
+
+
+def count_unread_notifications_by_recipient(
+    db: Session,
+    recipient_id: int,
+) -> int:
+    stmt = (
+        select(func.count(Notification.id))
+        .where(
+            Notification.recipient_id == recipient_id,
+            Notification.is_active.is_(True),
+            Notification.is_read.is_(False),
+        )
+    )
+
+    return int(db.scalar(stmt) or 0)
 
 
 def mark_all_unread_as_read(

@@ -48,6 +48,9 @@ Database:
 - Reuse existing structure and conventions.
 - Inspect existing code before making changes.
 - Run available tests/build/type checks after changes.
+- Always derive the authenticated actor from the server-side JWT `CurrentUser` dependency (`get_current_user`) on protected APIs and from the verified JWT handshake on Socket.IO.
+- Never trust client-supplied user IDs (`user_id`, `reporter_id`, `author_id`, `approver_id`, `recipient_id`, `current_user_id`, or query string `user_id`) as authentication identity.
+- Always emit Socket.IO realtime events only after the database transaction `commit()` succeeds (best-effort; emit failures must not roll back committed DB data).
 
 ## Database Rules
 

@@ -22,6 +22,5 @@ export type ApprovalInboxItem = {
 };
 
 export type ApprovalActionRequest = {
-  approver_id: number;
   comment?: string;
 };

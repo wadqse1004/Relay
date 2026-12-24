@@ -29,6 +29,7 @@ from app.repositories.leave_repository import (
 
 def create_approval_document(
     db: Session,
+    requester_id: int,
     request: ApprovalDocumentCreate,
 ) -> ApprovalDocument:
     try:
@@ -65,12 +66,12 @@ def create_approval_document(
         document = ApprovalDocument(
             document_no=document_no,
             document_type_id=request.document_type_id,
-            requester_id=request.requester_id,
+            requester_id=requester_id,
             title=request.title,
             status_id=pending_status_id,
             submitted_at=datetime.now(),
-            created_by=request.requester_id,
-            updated_by=request.requester_id,
+            created_by=requester_id,
+            updated_by=requester_id,
             created_at=datetime.now(),
             updated_at=datetime.now(),
         )
@@ -83,8 +84,8 @@ def create_approval_document(
                 approver_id=approver.approver_id,
                 sequence=approver.sequence,
                 status_id=waiting_line_status_id,
-                created_by=request.requester_id,
-                updated_by=request.requester_id,
+                created_by=requester_id,
+                updated_by=requester_id,
                 created_at=datetime.now(),
                 updated_at=datetime.now(),
             )
@@ -94,7 +95,7 @@ def create_approval_document(
         history = ApprovalHistory(
             approval_document_id=document.id,
             approval_line_id=None,
-            actor_id=request.requester_id,
+            actor_id=requester_id,
             action_id=submit_action_id,
             comment="결재문서 상신",
             created_at=datetime.now(),
@@ -124,6 +125,7 @@ def create_approval_document(
 def approve_document(
     db: Session,
     document_id: int,
+    approver_id: int,
     request: ApprovalActionRequest,
 ):
     try:
@@ -138,13 +140,13 @@ def approve_document(
         line = find_approval_line(
             db=db,
             document_id=document_id,
-            approver_id=request.approver_id,
+            approver_id=approver_id,
         )
 
         if line is None:
             raise HTTPException(
-                status_code=404,
-                detail="결재선을 찾을 수 없습니다.",
+                status_code=403,
+                detail="해당 결재문서의 결재 권한이 없습니다.",
             )
 
         waiting_status_id = find_common_code_id(
@@ -195,13 +197,13 @@ def approve_document(
         line.status_id = approved_line_status_id
         line.acted_at = now
         line.comment = request.comment
-        line.updated_by = request.approver_id
+        line.updated_by = approver_id
         line.updated_at = now
 
         history = ApprovalHistory(
             approval_document_id=document.id,
             approval_line_id=line.id,
-            actor_id=request.approver_id,
+            actor_id=approver_id,
             action_id=approve_action_id,
             comment=request.comment,
             created_at=now,
@@ -220,7 +222,7 @@ def approve_document(
         if not remaining_lines:
             document.status_id = approved_document_status_id
             document.completed_at = now
-            document.updated_by = request.approver_id
+            document.updated_by = approver_id
             document.updated_at = now
 
             leave_request = find_leave_request_by_document_id(
@@ -249,7 +251,7 @@ def approve_document(
 
                 balance.used_days += leave_request.days
                 balance.remaining_days -= leave_request.days
-                balance.updated_by = request.approver_id
+                balance.updated_by = approver_id
                 balance.updated_at = now
 
         db.commit()
@@ -273,6 +275,7 @@ def approve_document(
 def reject_document(
     db: Session,
     document_id: int,
+    approver_id: int,
     request: ApprovalActionRequest,
 ):
     try:
@@ -287,13 +290,13 @@ def reject_document(
         line = find_approval_line(
             db=db,
             document_id=document_id,
-            approver_id=request.approver_id,
+            approver_id=approver_id,
         )
 
         if line is None:
             raise HTTPException(
-                status_code=404,
-                detail="결재선을 찾을 수 없습니다.",
+                status_code=403,
+                detail="해당 결재문서의 결재 권한이 없습니다.",
             )
 
         waiting_status_id = find_common_code_id(
@@ -326,23 +329,36 @@ def reject_document(
                 detail="이미 처리된 결재선입니다.",
             )
 
+        previous_waiting_line = find_previous_waiting_line(
+            db=db,
+            document_id=document_id,
+            current_sequence=line.sequence,
+            waiting_status_id=waiting_status_id,
+        )
+
+        if previous_waiting_line is not None:
+            raise HTTPException(
+                status_code=400,
+                detail="이전 결재자가 아직 처리하지 않았습니다.",
+            )
+
         now = datetime.now()
 
         line.status_id = rejected_line_status_id
         line.acted_at = now
         line.comment = request.comment
-        line.updated_by = request.approver_id
+        line.updated_by = approver_id
         line.updated_at = now
 
         document.status_id = rejected_document_status_id
         document.completed_at = now
-        document.updated_by = request.approver_id
+        document.updated_by = approver_id
         document.updated_at = now
 
         history = ApprovalHistory(
             approval_document_id=document.id,
             approval_line_id=line.id,
-            actor_id=request.approver_id,
+            actor_id=approver_id,
             action_id=reject_action_id,
             comment=request.comment,
             created_at=now,

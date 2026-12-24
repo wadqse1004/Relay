@@ -13,7 +13,7 @@ class IssueCreate(BaseModel):
     priority: str = Field(min_length=1, max_length=50)
     title: str = Field(min_length=1, max_length=200)
     description: str = Field(min_length=1)
-    reporter_id: int
+    reporter_id: int | None = None
     assignee_id: int | None = None
     due_date: date | None = None
 
@@ -76,8 +76,7 @@ class IssueDetailResponse(IssueListResponse):
 class IssueCommentCreate(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True)
 
-    # TODO: JWT 인증 사용자 정보 연동 전 임시 입력 (IssueCreate.reporter_id와 동일 패턴)
-    author_id: int
+    author_id: int | None = None
     content: str = Field(min_length=1)
     is_internal: bool = False
     mentions: list[MentionInput] = Field(default_factory=list)

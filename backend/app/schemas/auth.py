@@ -9,3 +9,13 @@ class LoginRequest(BaseModel):
 class TokenResponse(BaseModel):
     access_token: str
     token_type: str = "bearer"
+
+
+class CurrentUserResponse(BaseModel):
+    id: int
+    employee_no: str
+    name: str
+    email: str
+    department_id: int | None
+    department_name: str | None
+    roles: list[str]

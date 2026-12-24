@@ -1,30 +1,31 @@
 import axios from "axios";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import {
   getNotifications,
+  getUnreadNotificationCount,
   markAllNotificationsRead,
   markNotificationRead,
 } from "../api/notification";
 import {
   connectNotificationSocket,
+  disconnectNotificationSocket,
   onNotification,
+  onSocketReconnect,
 } from "../api/socket";
 import type { NotificationItem } from "../types/notification";
 
-// TODO: JWT CurrentUser 연동 전 임시 사용자 ID (기본값: 홍길동=3, LeavePage/IssuesPage와 동일)
-const DEFAULT_TEMP_USER_ID = 3;
-const TEMP_USER_STORAGE_KEY = "relay_temp_user_id";
+const NOTIFICATION_PAGE_LIMIT = 30;
 
-export function getTemporaryCurrentUserId(): number {
-  const stored = localStorage.getItem(TEMP_USER_STORAGE_KEY);
-  if (stored && /^\d+$/.test(stored.trim())) {
-    const parsed = Number(stored.trim());
-    if (parsed > 0) {
-      return parsed;
+function sortNotificationsDesc(items: NotificationItem[]): NotificationItem[] {
+  return [...items].sort((a, b) => {
+    const timeDiff =
+      new Date(b.created_at).getTime() - new Date(a.created_at).getTime();
+    if (!Number.isNaN(timeDiff) && timeDiff !== 0) {
+      return timeDiff;
     }
-  }
-  return DEFAULT_TEMP_USER_ID;
+    return b.id - a.id;
+  });
 }
 
 export function prependUniqueNotification(
@@ -35,12 +36,13 @@ export function prependUniqueNotification(
     return existing;
   }
 
-  return [incoming, ...existing];
+  return sortNotificationsDesc([incoming, ...existing]);
 }
 
 export function mergeRestNotifications(
   existing: NotificationItem[],
-  fetched: NotificationItem[]
+  fetched: NotificationItem[],
+  preserveSocketIds: ReadonlySet<number> = new Set()
 ): NotificationItem[] {
   const byId = new Map<number, NotificationItem>();
 
@@ -49,19 +51,12 @@ export function mergeRestNotifications(
   }
 
   for (const item of existing) {
-    if (!byId.has(item.id)) {
+    if (preserveSocketIds.has(item.id) && !byId.has(item.id)) {
       byId.set(item.id, item);
     }
   }
 
-  return Array.from(byId.values()).sort((a, b) => {
-    const timeDiff =
-      new Date(b.created_at).getTime() - new Date(a.created_at).getTime();
-    if (!Number.isNaN(timeDiff) && timeDiff !== 0) {
-      return timeDiff;
-    }
-    return b.id - a.id;
-  });
+  return sortNotificationsDesc(Array.from(byId.values()));
 }
 
 function extractErrorMessage(
@@ -78,89 +73,186 @@ function extractErrorMessage(
   return fallbackMessage;
 }
 
-export function useNotifications(recipientId: number) {
+export function useNotifications(
+  recipientId: number | null,
+  accessToken: string | null
+) {
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
-  const [isLoading, setIsLoading] = useState(true);
+  const [unreadCount, setUnreadCount] = useState(0);
+  const [isLoading, setIsLoading] = useState(
+    Boolean(recipientId && accessToken)
+  );
   const [errorMessage, setErrorMessage] = useState("");
   const [isMarkingAll, setIsMarkingAll] = useState(false);
 
-  const unreadCount = notifications.filter((item) => !item.is_read).length;
+  const requestEpochRef = useRef(0);
+  const activeUserIdRef = useRef<number | null>(recipientId);
+  const socketEventSeqRef = useRef(0);
+  const mutationSeqRef = useRef(0);
+  const knownNotificationIdsRef = useRef<Set<number>>(new Set());
+  const inFlightSocketIdsRef = useRef<Set<number>>(new Set());
 
-  const refresh = useCallback(async () => {
-    try {
-      const fetched = await getNotifications({
-        recipient_id: recipientId,
-        limit: 30,
-      });
-
-      setNotifications((prev) => mergeRestNotifications(prev, fetched));
-      setErrorMessage("");
-    } catch (error) {
-      setErrorMessage(
-        extractErrorMessage(error, "알림 목록을 불러오지 못했습니다.")
-      );
-    } finally {
-      setIsLoading(false);
-    }
-  }, [recipientId]);
-
-  useEffect(() => {
-    let cancelled = false;
-
-    const handleIncomingNotification = (incoming: NotificationItem) => {
-      if (incoming.recipient_id !== recipientId) {
+  const syncFromServer = useCallback(
+    async (allowFollowUp = true): Promise<void> => {
+      if (recipientId === null || !accessToken) {
         return;
       }
 
-      setNotifications((prev) => prependUniqueNotification(prev, incoming));
-    };
+      const maxAttempts = allowFollowUp ? 2 : 1;
 
-    const unsubscribe = onNotification(handleIncomingNotification);
-    connectNotificationSocket(recipientId);
+      for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+        const epoch = requestEpochRef.current;
+        const startSocketSeq = socketEventSeqRef.current;
+        const startMutationSeq = mutationSeqRef.current;
 
-    const loadInitial = async () => {
-      try {
-        const fetched = await getNotifications({
-          recipient_id: recipientId,
-          limit: 30,
-        });
+        try {
+          const [fetched, unreadResult] = await Promise.all([
+            getNotifications({ limit: NOTIFICATION_PAGE_LIMIT }),
+            getUnreadNotificationCount(),
+          ]);
 
-        if (!cancelled) {
-          setNotifications((prev) => mergeRestNotifications(prev, fetched));
+          if (
+            epoch !== requestEpochRef.current ||
+            activeUserIdRef.current !== recipientId
+          ) {
+            return;
+          }
+
+          // 초기 REST 조회 중 읽음/전체읽음 mutation이 먼저 완료된 경우
+          // 오래된 REST 응답으로 읽음 상태를 덮어쓰지 않고 최신 DB 상태를 재조회한다.
+          if (mutationSeqRef.current > startMutationSeq) {
+            continue;
+          }
+
+          const socketArrivedDuringFetch =
+            socketEventSeqRef.current > startSocketSeq;
+
+          setNotifications((prev) => {
+            const merged = mergeRestNotifications(
+              prev,
+              fetched,
+              socketArrivedDuringFetch
+                ? inFlightSocketIdsRef.current
+                : new Set()
+            );
+            knownNotificationIdsRef.current = new Set(
+              merged.map((item) => item.id)
+            );
+            return merged;
+          });
+
+          setUnreadCount(unreadResult.unread_count);
           setErrorMessage("");
-        }
-      } catch (error) {
-        if (!cancelled) {
+          inFlightSocketIdsRef.current.clear();
+
+          if (socketArrivedDuringFetch && attempt + 1 < maxAttempts) {
+            continue;
+          }
+
+          return;
+        } catch (error) {
+          if (
+            epoch !== requestEpochRef.current ||
+            activeUserIdRef.current !== recipientId
+          ) {
+            return;
+          }
+
           setErrorMessage(
             extractErrorMessage(error, "알림 목록을 불러오지 못했습니다.")
           );
+          return;
+        } finally {
+          if (
+            epoch === requestEpochRef.current &&
+            activeUserIdRef.current === recipientId
+          ) {
+            setIsLoading(false);
+          }
         }
-      } finally {
-        if (!cancelled) {
-          setIsLoading(false);
-        }
+      }
+    },
+    [recipientId, accessToken]
+  );
+
+  useEffect(() => {
+    requestEpochRef.current += 1;
+    activeUserIdRef.current = recipientId;
+    knownNotificationIdsRef.current = new Set();
+    inFlightSocketIdsRef.current = new Set();
+
+    if (recipientId === null || !accessToken) {
+      disconnectNotificationSocket();
+      return;
+    }
+
+    const epoch = requestEpochRef.current;
+
+    const handleIncomingNotification = (incoming: NotificationItem) => {
+      if (
+        epoch !== requestEpochRef.current ||
+        incoming.recipient_id !== activeUserIdRef.current
+      ) {
+        return;
+      }
+
+      if (knownNotificationIdsRef.current.has(incoming.id)) {
+        return;
+      }
+
+      knownNotificationIdsRef.current.add(incoming.id);
+      inFlightSocketIdsRef.current.add(incoming.id);
+      socketEventSeqRef.current += 1;
+
+      setNotifications((prev) => prependUniqueNotification(prev, incoming));
+
+      if (!incoming.is_read) {
+        setUnreadCount((prev) => prev + 1);
       }
     };
 
-    void loadInitial();
+    const handleReconnect = () => {
+      if (
+        epoch !== requestEpochRef.current ||
+        activeUserIdRef.current !== recipientId
+      ) {
+        return;
+      }
+
+      void syncFromServer(true);
+    };
+
+    const unsubscribeNotification = onNotification(handleIncomingNotification);
+    const unsubscribeReconnect = onSocketReconnect(handleReconnect);
+
+    connectNotificationSocket(recipientId, accessToken);
+    void syncFromServer(true);
 
     return () => {
-      cancelled = true;
-      unsubscribe();
+      requestEpochRef.current += 1;
+      unsubscribeNotification();
+      unsubscribeReconnect();
     };
-  }, [recipientId]);
+  }, [recipientId, accessToken, syncFromServer]);
 
   const markAsRead = useCallback(
     async (notification: NotificationItem): Promise<boolean> => {
-      if (notification.is_read) {
+      if (recipientId === null || notification.is_read) {
         return true;
       }
 
+      const epoch = requestEpochRef.current;
+      mutationSeqRef.current += 1;
+
       try {
-        const result = await markNotificationRead(
-          notification.id,
-          recipientId
-        );
+        const result = await markNotificationRead(notification.id);
+
+        if (
+          epoch !== requestEpochRef.current ||
+          activeUserIdRef.current !== recipientId
+        ) {
+          return false;
+        }
 
         setNotifications((prev) =>
           prev.map((item) =>
@@ -173,12 +265,29 @@ export function useNotifications(recipientId: number) {
               : item
           )
         );
+        setUnreadCount((prev) => Math.max(0, prev - 1));
         setErrorMessage("");
+
+        // DB 최종 정합성 확인 (멀티 브라우저에서 이미 읽은 경우 등 보정)
+        try {
+          const countRes = await getUnreadNotificationCount();
+          if (
+            epoch === requestEpochRef.current &&
+            activeUserIdRef.current === recipientId
+          ) {
+            setUnreadCount(countRes.unread_count);
+          }
+        } catch {
+          // 낙관적 차감값 유지
+        }
+
         return true;
       } catch (error) {
-        setErrorMessage(
-          extractErrorMessage(error, "알림 읽음 처리에 실패했습니다.")
-        );
+        if (epoch === requestEpochRef.current) {
+          setErrorMessage(
+            extractErrorMessage(error, "알림 읽음 처리에 실패했습니다.")
+          );
+        }
         return false;
       }
     },
@@ -186,37 +295,44 @@ export function useNotifications(recipientId: number) {
   );
 
   const markAllAsRead = useCallback(async (): Promise<boolean> => {
-    if (unreadCount === 0 || isMarkingAll) {
+    if (recipientId === null || unreadCount === 0 || isMarkingAll) {
       return true;
     }
 
+    const epoch = requestEpochRef.current;
+    mutationSeqRef.current += 1;
     setIsMarkingAll(true);
 
     try {
-      const result = await markAllNotificationsRead(recipientId);
+      await markAllNotificationsRead();
 
-      setNotifications((prev) =>
-        prev.map((item) =>
-          item.is_read
-            ? item
-            : {
-                ...item,
-                is_read: true,
-                read_at: result.read_at,
-              }
-        )
-      );
-      setErrorMessage("");
+      if (
+        epoch !== requestEpochRef.current ||
+        activeUserIdRef.current !== recipientId
+      ) {
+        return false;
+      }
+
+      // 전체 읽음 처리 도중 도착한 신규 알림을 잘못 읽음 처리하지 않도록 DB 기준으로 재동기화
+      await syncFromServer(true);
       return true;
     } catch (error) {
-      setErrorMessage(
-        extractErrorMessage(error, "전체 알림 읽음 처리에 실패했습니다.")
-      );
+      if (epoch === requestEpochRef.current) {
+        setErrorMessage(
+          extractErrorMessage(error, "전체 알림 읽음 처리에 실패했습니다.")
+        );
+      }
       return false;
     } finally {
-      setIsMarkingAll(false);
+      if (epoch === requestEpochRef.current) {
+        setIsMarkingAll(false);
+      }
     }
-  }, [recipientId, unreadCount, isMarkingAll]);
+  }, [recipientId, unreadCount, isMarkingAll, syncFromServer]);
+
+  const refresh = useCallback(async () => {
+    await syncFromServer(true);
+  }, [syncFromServer]);
 
   return {
     notifications,

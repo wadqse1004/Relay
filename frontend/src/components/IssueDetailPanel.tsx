@@ -21,14 +21,18 @@ import type {
   IssueHistoryItem,
 } from "../types/issue";
 import type {
-  MentionInput,
   MentionTargetItem,
   MentionTargetType,
 } from "../types/mention";
+import {
+  extractUniqueMentionInputs,
+  insertTrackedMention,
+  reconcileTrackedMentions,
+  type TrackedMention,
+} from "../utils/mentionTracker";
 
 type IssueDetailPanelProps = {
   issueId: number;
-  currentUserId: number;
   onClose: () => void;
 };
 
@@ -113,7 +117,6 @@ function formatDateTime(value: string): string {
 
 export default function IssueDetailPanel({
   issueId,
-  currentUserId,
   onClose,
 }: IssueDetailPanelProps) {
   const [detail, setDetail] = useState<IssueDetailResponse | null>(null);
@@ -137,9 +140,7 @@ export default function IssueDetailPanel({
   >([]);
   const [isLoadingMentions, setIsLoadingMentions] = useState(false);
   const [activeMentionIndex, setActiveMentionIndex] = useState(0);
-  const [selectedMentions, setSelectedMentions] = useState<MentionTargetItem[]>(
-    []
-  );
+  const [trackedMentions, setTrackedMentions] = useState<TrackedMention[]>([]);
 
   useEffect(() => {
     let cancelled = false;
@@ -192,11 +193,7 @@ export default function IssueDetailPanel({
 
     const loadMentionTargets = async () => {
       try {
-        const items = await searchMentionTargets(
-          mentionQuery,
-          currentUserId,
-          10
-        );
+        const items = await searchMentionTargets(mentionQuery, 10);
 
         if (!cancelled) {
           setMentionSuggestions(items);
@@ -218,12 +215,15 @@ export default function IssueDetailPanel({
     return () => {
       cancelled = true;
     };
-  }, [mentionQuery, currentUserId]);
+  }, [mentionQuery]);
 
   const handleCommentChange = (event: ChangeEvent<HTMLTextAreaElement>) => {
     const nextValue = event.target.value;
     const cursorPos = event.target.selectionStart ?? nextValue.length;
 
+    setTrackedMentions((prev) =>
+      reconcileTrackedMentions(commentInput, nextValue, prev)
+    );
     setCommentInput(nextValue);
 
     const trigger = findMentionTrigger(nextValue, cursorPos);
@@ -243,31 +243,20 @@ export default function IssueDetailPanel({
       return;
     }
 
-    const insertedToken = `@${target.label} `;
-    const before = commentInput.slice(0, mentionTrigger.start);
-    const after = commentInput.slice(mentionTrigger.end);
-    const nextValue = `${before}${insertedToken}${after}`;
-    const nextCursorPos = before.length + insertedToken.length;
+    const { nextText, nextMentions, nextCursorPos } = insertTrackedMention(
+      commentInput,
+      trackedMentions,
+      mentionTrigger.start,
+      mentionTrigger.end,
+      target
+    );
 
-    setCommentInput(nextValue);
+    setCommentInput(nextText);
+    setTrackedMentions(nextMentions);
     setMentionTrigger(null);
     setMentionSuggestions([]);
     setIsLoadingMentions(false);
     setActiveMentionIndex(0);
-
-    setSelectedMentions((prev) => {
-      const targetKey = getMentionKey(target.target_type, target.target_id);
-      if (
-        prev.some(
-          (item) =>
-            getMentionKey(item.target_type, item.target_id) === targetKey
-        )
-      ) {
-        return prev;
-      }
-
-      return [...prev, target];
-    });
 
     requestAnimationFrame(() => {
       const textarea = textareaRef.current;
@@ -278,13 +267,8 @@ export default function IssueDetailPanel({
     });
   };
 
-  const handleRemoveSelectedMention = (target: MentionTargetItem) => {
-    const targetKey = getMentionKey(target.target_type, target.target_id);
-    setSelectedMentions((prev) =>
-      prev.filter(
-        (item) => getMentionKey(item.target_type, item.target_id) !== targetKey
-      )
-    );
+  const handleRemoveTrackedMention = (mentionId: string) => {
+    setTrackedMentions((prev) => prev.filter((item) => item.id !== mentionId));
   };
 
   const handleCommentKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -342,24 +326,18 @@ export default function IssueDetailPanel({
       return;
     }
 
-    const activeMentions: MentionInput[] = selectedMentions
-      .filter((item) => trimmed.includes(`@${item.label}`))
-      .map((item) => ({
-        target_type: item.target_type,
-        target_id: item.target_id,
-      }));
+    const activeMentions = extractUniqueMentionInputs(trackedMentions);
 
     setIsSubmittingComment(true);
 
     try {
       await createIssueComment(issueId, {
-        author_id: currentUserId,
         content: trimmed,
         mentions: activeMentions,
       });
 
       setCommentInput("");
-      setSelectedMentions([]);
+      setTrackedMentions([]);
       setMentionTrigger(null);
       setMentionSuggestions([]);
       setCommentSuccessMessage("댓글이 등록되었습니다.");
@@ -374,10 +352,6 @@ export default function IssueDetailPanel({
       setIsSubmittingComment(false);
     }
   };
-
-  const visibleSelectedMentions = selectedMentions.filter((item) =>
-    commentInput.includes(`@${item.label}`)
-  );
 
   return (
     <div className="issue-card issue-detail-panel">
@@ -580,24 +554,26 @@ export default function IssueDetailPanel({
                   )}
                 </div>
 
-                {visibleSelectedMentions.length > 0 && (
+                {trackedMentions.length > 0 && (
                   <div className="mention-chip-list">
-                    {visibleSelectedMentions.map((item) => (
-                      <span
-                        key={getMentionKey(item.target_type, item.target_id)}
-                        className="mention-chip"
-                      >
+                    {trackedMentions.map((item) => (
+                      <span key={item.id} className="mention-chip">
                         <span
-                          className={`mention-type-badge mention-type-${item.target_type.toLowerCase()}`}
+                          className={`mention-type-badge mention-type-${item.target.target_type.toLowerCase()}`}
                         >
-                          {MENTION_TYPE_LABELS[item.target_type]}
+                          {MENTION_TYPE_LABELS[item.target.target_type]}
                         </span>
-                        <span>@{item.label}</span>
+                        <span>@{item.target.label}</span>
+                        {item.target.department_name && (
+                          <span className="mention-chip-dept">
+                            ({item.target.department_name})
+                          </span>
+                        )}
                         <button
                           type="button"
                           className="mention-chip-remove"
-                          aria-label={`@${item.label} 멘션 해제`}
-                          onClick={() => handleRemoveSelectedMention(item)}
+                          aria-label={`@${item.target.label} 멘션 해제`}
+                          onClick={() => handleRemoveTrackedMention(item.id)}
                         >
                           ×
                         </button>

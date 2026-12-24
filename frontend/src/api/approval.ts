@@ -5,16 +5,9 @@ import type {
   ApprovalInboxItem,
 } from "../types/approval";
 
-export async function getApprovalInbox(
-  approverId: number
-): Promise<ApprovalInboxItem[]> {
+export async function getApprovalInbox(): Promise<ApprovalInboxItem[]> {
   const response = await apiClient.get<ApprovalInboxItem[]>(
-    "/api/approvals/inbox",
-    {
-      params: {
-        approver_id: approverId,
-      },
-    }
+    "/api/approvals/inbox"
   );
 
   return response.data;

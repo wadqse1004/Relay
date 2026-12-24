@@ -4,53 +4,46 @@ import type {
   NotificationListParams,
   NotificationReadAllResponse,
   NotificationReadResponse,
+  NotificationUnreadCountResponse,
 } from "../types/notification";
 
 export async function getNotifications(
-  params: NotificationListParams
+  params?: NotificationListParams
 ): Promise<NotificationItem[]> {
   const response = await apiClient.get<NotificationItem[]>(
     "/api/notifications",
     {
       params: {
-        recipient_id: params.recipient_id,
-        unread_only: params.unread_only ?? false,
-        limit: params.limit ?? 20,
+        unread_only: params?.unread_only ?? false,
+        limit: params?.limit ?? 20,
       },
     }
+  );
+
+  return response.data;
+}
+
+export async function getUnreadNotificationCount(): Promise<NotificationUnreadCountResponse> {
+  const response = await apiClient.get<NotificationUnreadCountResponse>(
+    "/api/notifications/unread-count"
   );
 
   return response.data;
 }
 
 export async function markNotificationRead(
-  notificationId: number,
-  recipientId: number
+  notificationId: number
 ): Promise<NotificationReadResponse> {
   const response = await apiClient.patch<NotificationReadResponse>(
-    `/api/notifications/${notificationId}/read`,
-    null,
-    {
-      params: {
-        recipient_id: recipientId,
-      },
-    }
+    `/api/notifications/${notificationId}/read`
   );
 
   return response.data;
 }
 
-export async function markAllNotificationsRead(
-  recipientId: number
-): Promise<NotificationReadAllResponse> {
+export async function markAllNotificationsRead(): Promise<NotificationReadAllResponse> {
   const response = await apiClient.patch<NotificationReadAllResponse>(
-    "/api/notifications/read-all",
-    null,
-    {
-      params: {
-        recipient_id: recipientId,
-      },
-    }
+    "/api/notifications/read-all"
   );
 
   return response.data;

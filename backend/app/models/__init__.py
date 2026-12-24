@@ -2,6 +2,7 @@ from app.models.application import Application
 from app.models.code_group import CodeGroup
 from app.models.common_code import CommonCode
 from app.models.department import Department
+from app.models.role import Role, UserRole
 from app.models.user import User
 from app.models.approval_document import ApprovalDocument
 from app.models.approval_line import ApprovalLine

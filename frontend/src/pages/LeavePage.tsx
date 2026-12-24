@@ -1,12 +1,15 @@
+import axios from "axios";
 import { useEffect, useState, type FormEvent } from "react";
 
+import { getIssueUsers } from "../api/issue";
 import {
   createLeaveRequest,
   getLeaveBalance,
   getLeaveRequests,
   getLeaveTypes,
 } from "../api/leave";
-
+import { useAuth } from "../hooks/useAuth";
+import type { IssueUserOption } from "../types/issue";
 import type {
   LeaveBalance,
   LeaveRequestCreate,
@@ -14,13 +17,29 @@ import type {
   LeaveTypeOption,
 } from "../types/leave";
 
+function extractErrorMessage(
+  error: unknown,
+  fallbackMessage: string
+): string {
+  if (axios.isAxiosError(error)) {
+    const detail = error.response?.data?.detail;
+    if (typeof detail === "string" && detail.trim().length > 0) {
+      return detail;
+    }
+  }
+  return fallbackMessage;
+}
+
 export default function LeavePage() {
-  const userId = 3;
+  const { user } = useAuth();
+  const currentUserId = user?.id ?? null;
   const year = new Date().getFullYear();
 
   const [balance, setBalance] = useState<LeaveBalance | null>(null);
+  const [balanceNotice, setBalanceNotice] = useState("");
   const [leaveRequests, setLeaveRequests] = useState<LeaveRequestListItem[]>([]);
   const [leaveTypes, setLeaveTypes] = useState<LeaveTypeOption[]>([]);
+  const [approverOptions, setApproverOptions] = useState<IssueUserOption[]>([]);
 
   const [isLoading, setIsLoading] = useState(true);
   const [errorMessage, setErrorMessage] = useState("");
@@ -32,38 +51,87 @@ export default function LeavePage() {
   const [days, setDays] = useState(1);
   const [reason, setReason] = useState("");
 
-  const [approver1, setApprover1] = useState<number>(1);
-  const [approver2, setApprover2] = useState<number>(2);
+  const [approver1, setApprover1] = useState<number | "">("");
+  const [approver2, setApprover2] = useState<number | "">("");
 
   useEffect(() => {
+    if (currentUserId === null) {
+      return;
+    }
+
+    let cancelled = false;
+
     const loadInitialData = async () => {
       try {
-        const [balanceData, requestData, leaveTypeData] = await Promise.all([
-          getLeaveBalance(userId, year),
-          getLeaveRequests(userId),
-          getLeaveTypes(),
-        ]);
+        const [balanceResult, requestData, leaveTypeData, userList] =
+          await Promise.all([
+            getLeaveBalance(year)
+              .then((data) => ({ ok: true as const, data }))
+              .catch((error: unknown) => ({ ok: false as const, error })),
+            getLeaveRequests(),
+            getLeaveTypes(),
+            getIssueUsers(),
+          ]);
 
-        setBalance(balanceData);
+        if (cancelled) {
+          return;
+        }
+
+        if (balanceResult.ok) {
+          setBalance(balanceResult.data);
+          setBalanceNotice("");
+        } else if (
+          axios.isAxiosError(balanceResult.error) &&
+          balanceResult.error.response?.status === 404
+        ) {
+          setBalance(null);
+          setBalanceNotice("등록된 당해 연차 잔액 정보가 없습니다.");
+        } else {
+          setBalance(null);
+          setErrorMessage("연차 정보를 불러오지 못했습니다.");
+        }
+
         setLeaveRequests(requestData);
         setLeaveTypes(leaveTypeData);
 
         if (leaveTypeData.length > 0) {
           setLeaveTypeId(leaveTypeData[0].id);
         }
-      } catch {
-        setErrorMessage("연차 정보를 불러오지 못했습니다.");
+
+        const activeCandidates = userList.filter(
+          (candidate) => candidate.is_active && candidate.id !== currentUserId
+        );
+        setApproverOptions(activeCandidates);
+
+        if (activeCandidates.length >= 1) {
+          setApprover1(activeCandidates[0].id);
+        }
+        if (activeCandidates.length >= 2) {
+          setApprover2(activeCandidates[1].id);
+        } else if (activeCandidates.length === 1) {
+          setApprover2("");
+        }
+      } catch (error) {
+        if (!cancelled) {
+          setErrorMessage(
+            extractErrorMessage(error, "연차 정보를 불러오지 못했습니다.")
+          );
+        }
       } finally {
-        setIsLoading(false);
+        if (!cancelled) {
+          setIsLoading(false);
+        }
       }
     };
 
     void loadInitialData();
-  }, [userId, year]);
 
-  const handleSubmit = async (
-    event: FormEvent<HTMLFormElement>
-  ) => {
+    return () => {
+      cancelled = true;
+    };
+  }, [currentUserId, year]);
+
+  const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
 
     setErrorMessage("");
@@ -74,6 +142,11 @@ export default function LeavePage() {
       return;
     }
 
+    if (approver1 === "" || approver2 === "") {
+      setErrorMessage("1차 및 2차 결재자를 모두 선택해주세요.");
+      return;
+    }
+
     if (approver1 === approver2) {
       setErrorMessage("1차 결재자와 2차 결재자는 다르게 선택해주세요.");
       return;
@@ -81,7 +154,6 @@ export default function LeavePage() {
 
     try {
       const payload: LeaveRequestCreate = {
-        user_id: userId,
         leave_type_id: leaveTypeId,
         start_date: startDate,
         end_date: endDate,
@@ -100,14 +172,18 @@ export default function LeavePage() {
       setReason("");
 
       const [updatedBalance, updatedRequests] = await Promise.all([
-        getLeaveBalance(userId, year),
-        getLeaveRequests(userId),
+        getLeaveBalance(year).catch(() => null),
+        getLeaveRequests(),
       ]);
 
-      setBalance(updatedBalance);
+      if (updatedBalance) {
+        setBalance(updatedBalance);
+      }
       setLeaveRequests(updatedRequests);
-    } catch {
-      setErrorMessage("연차 신청에 실패했습니다.");
+    } catch (error) {
+      setErrorMessage(
+        extractErrorMessage(error, "연차 신청에 실패했습니다.")
+      );
     }
   };
 
@@ -117,16 +193,16 @@ export default function LeavePage() {
         <div>
           <h1>전자결재 · 연차</h1>
 
-          <p>
-            연차 사용 현황을 확인하고 휴가를 신청할 수 있습니다.
-          </p>
+          <p>연차 사용 현황을 확인하고 휴가를 신청할 수 있습니다.</p>
         </div>
       </div>
 
       {isLoading && (
-        <div className="leave-message">
-          연차 정보를 불러오는 중입니다.
-        </div>
+        <div className="leave-message">연차 정보를 불러오는 중입니다.</div>
+      )}
+
+      {!isLoading && balanceNotice && (
+        <div className="leave-message">{balanceNotice}</div>
       )}
 
       {balance && (
@@ -154,10 +230,7 @@ export default function LeavePage() {
       <div className="leave-request-card">
         <h2>연차 신청</h2>
 
-        <form
-          className="leave-request-form"
-          onSubmit={handleSubmit}
-        >
+        <form className="leave-request-form" onSubmit={handleSubmit}>
           <label>
             <span>휴가 유형</span>
 
@@ -175,10 +248,7 @@ export default function LeavePage() {
                 <option value="">휴가 유형 불러오는 중...</option>
               ) : (
                 leaveTypes.map((type) => (
-                  <option
-                    key={type.id}
-                    value={type.id}
-                  >
+                  <option key={type.id} value={type.id}>
                     {type.name}
                   </option>
                 ))
@@ -193,9 +263,7 @@ export default function LeavePage() {
               <input
                 type="date"
                 value={startDate}
-                onChange={(event) =>
-                  setStartDate(event.target.value)
-                }
+                onChange={(event) => setStartDate(event.target.value)}
                 required
               />
             </label>
@@ -206,9 +274,7 @@ export default function LeavePage() {
               <input
                 type="date"
                 value={endDate}
-                onChange={(event) =>
-                  setEndDate(event.target.value)
-                }
+                onChange={(event) => setEndDate(event.target.value)}
                 required
               />
             </label>
@@ -222,9 +288,7 @@ export default function LeavePage() {
               min="0.5"
               step="0.5"
               value={days}
-              onChange={(event) =>
-                setDays(Number(event.target.value))
-              }
+              onChange={(event) => setDays(Number(event.target.value))}
               required
             />
           </label>
@@ -234,9 +298,7 @@ export default function LeavePage() {
 
             <textarea
               value={reason}
-              onChange={(event) =>
-                setReason(event.target.value)
-              }
+              onChange={(event) => setReason(event.target.value)}
               placeholder="휴가 사유를 입력하세요."
               rows={4}
             />
@@ -249,11 +311,17 @@ export default function LeavePage() {
               <select
                 value={approver1}
                 onChange={(event) =>
-                  setApprover1(Number(event.target.value))
+                  setApprover1(
+                    event.target.value ? Number(event.target.value) : ""
+                  )
                 }
+                disabled={isLoading || approverOptions.length === 0}
               >
-                <option value={1}>관리자</option>
-                <option value={2}>개발자</option>
+                {approverOptions.map((candidate) => (
+                  <option key={candidate.id} value={candidate.id}>
+                    {candidate.name} ({candidate.employee_no})
+                  </option>
+                ))}
               </select>
             </label>
 
@@ -263,31 +331,28 @@ export default function LeavePage() {
               <select
                 value={approver2}
                 onChange={(event) =>
-                  setApprover2(Number(event.target.value))
+                  setApprover2(
+                    event.target.value ? Number(event.target.value) : ""
+                  )
                 }
+                disabled={isLoading || approverOptions.length === 0}
               >
-                <option value={1}>관리자</option>
-                <option value={2}>개발자</option>
+                {approverOptions.map((candidate) => (
+                  <option key={candidate.id} value={candidate.id}>
+                    {candidate.name} ({candidate.employee_no})
+                  </option>
+                ))}
               </select>
             </label>
           </div>
 
-          {errorMessage && (
-            <div className="leave-error">
-              {errorMessage}
-            </div>
-          )}
+          {errorMessage && <div className="leave-error">{errorMessage}</div>}
 
           {successMessage && (
-            <div className="leave-success">
-              {successMessage}
-            </div>
+            <div className="leave-success">{successMessage}</div>
           )}
 
-          <button
-            type="submit"
-            className="leave-submit-button"
-          >
+          <button type="submit" className="leave-submit-button">
             신청하기
           </button>
         </form>
@@ -297,9 +362,7 @@ export default function LeavePage() {
         <h2>내 연차 신청 내역</h2>
 
         {leaveRequests.length === 0 ? (
-          <p className="leave-empty">
-            아직 신청 내역이 없습니다.
-          </p>
+          <p className="leave-empty">아직 신청 내역이 없습니다.</p>
         ) : (
           <div className="leave-history-table">
             <div className="leave-history-head">
@@ -310,10 +373,7 @@ export default function LeavePage() {
             </div>
 
             {leaveRequests.map((item) => (
-              <div
-                className="leave-history-row"
-                key={item.id}
-              >
+              <div className="leave-history-row" key={item.id}>
                 <span>
                   {item.start_date}
 
@@ -323,9 +383,7 @@ export default function LeavePage() {
 
                 <span>{item.days}일</span>
 
-                <span>
-                  {item.reason || "-"}
-                </span>
+                <span>{item.reason || "-"}</span>
 
                 <span
                   className={`leave-status ${item.status_code.toLowerCase()}`}

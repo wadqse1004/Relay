@@ -17,7 +17,6 @@ export type LeaveBalance = {
 };
 
 export type LeaveRequestCreate = {
-  user_id: number;
   leave_type_id: number;
   start_date: string;
   end_date: string;

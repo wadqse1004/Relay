@@ -22,13 +22,14 @@ from app.schemas.leave import LeaveRequestCreate
 
 def create_leave_request(
     db: Session,
+    user_id: int,
     request: LeaveRequestCreate,
 ) -> LeaveRequest:
     try:
         # 1. 연차 잔액 조회
         balance = find_leave_balance(
             db=db,
-            user_id=request.user_id,
+            user_id=user_id,
             year=request.start_date.year,
         )
 
@@ -74,17 +75,17 @@ def create_leave_request(
         now = datetime.now()
 
         document = ApprovalDocument(
-            document_no=f"LEAVE-{now.strftime('%Y%m%d%H%M%S')}",
+            document_no=f"LEAVE-{now.strftime('%Y%m%d%H%M%S%f')}",
             document_type_id=leave_document_type_id,
-            requester_id=request.user_id,
+            requester_id=user_id,
             title=f"{request.start_date} 휴가 신청",
             status_id=pending_status_id,
             submitted_at=now,
             completed_at=None,
             is_active=True,
-            created_by=request.user_id,
+            created_by=user_id,
             created_at=now,
-            updated_by=request.user_id,
+            updated_by=user_id,
             updated_at=now,
         )
 
@@ -103,9 +104,9 @@ def create_leave_request(
                 acted_at=None,
                 comment=None,
                 is_active=True,
-                created_by=request.user_id,
+                created_by=user_id,
                 created_at=now,
-                updated_by=request.user_id,
+                updated_by=user_id,
                 updated_at=now,
             )
 
@@ -115,7 +116,7 @@ def create_leave_request(
         history = ApprovalHistory(
             approval_document_id=document.id,
             approval_line_id=None,
-            actor_id=request.user_id,
+            actor_id=user_id,
             action_id=submit_action_id,
             comment="휴가 신청 상신",
             created_at=now,
@@ -126,16 +127,16 @@ def create_leave_request(
         # 7. 연차 신청 생성
         leave_request = LeaveRequest(
             approval_document_id=document.id,
-            user_id=request.user_id,
+            user_id=user_id,
             leave_type_id=request.leave_type_id,
             start_date=request.start_date,
             end_date=request.end_date,
             days=request.days,
             reason=request.reason,
             is_active=True,
-            created_by=request.user_id,
+            created_by=user_id,
             created_at=now,
-            updated_by=request.user_id,
+            updated_by=user_id,
             updated_at=now,
         )
 
