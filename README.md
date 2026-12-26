@@ -8,7 +8,7 @@
 - **연차 / 전자결재**: 연차 잔액 조회, 휴가 신청, 순차 결재함 조회, 승인/반려, PostgreSQL Row-Level Lock 기반 동시성·원자성 보장
 - **이슈 관리**: 이슈 등록, 동적 공통코드 필터/조회, `PATCH /api/issues/{issue_id}` 상태·담당자·우선순위 변경, 상태 전이 규칙 및 `issue_histories` 변경 이력, 댓글 및 내부 메모(`is_internal`)
 - **멘션 / 실시간 알림**: `USER` / `DEPARTMENT` / `ALL` 멘션 Autocomplete, JWT 인증 Socket.IO 사용자별 Room(`user:{user_id}`), 실시간 알림 Bell/Dropdown, 단건/전체 읽음, 오프라인 재연결 REST 복구, 전체 미읽음 건수(`99+`)
-- **채팅 / 채널 (Day 22–24)**: `channels`, `channel_members`, `messages`, `message_reactions` DB/ORM, Channel/Message/Read REST API (`PATCH /api/channels/{id}/read`, 마지막 멤버 탈퇴 시 자동 보관, `FOR SHARE`/`FOR UPDATE` 동시성 제어, PostgreSQL 기준 채널별 `unread_count`), `/chat` Slack 스타일 실시간 채팅 UI (`user:{user_id}` / `channel:{channel_id}` 공용 JWT Socket.IO, `chat:channel:join`/`leave`/`chat:message:new`/`chat:unread:updated`/`chat:channel:removed`/`chat:read:updated`, 겹침 구간 `after_id` 재연결 복구, 스마트 스크롤 및 새 메시지 배너, Light/Dark Mode)
+- **채팅 / 채널 (Day 22–25)**: `channels`, `channel_members`, `messages`, `message_reactions` DB/ORM, Channel/Message/Thread/Reaction/Read REST API (`PATCH/DELETE /api/channels/{id}/messages/{msg_id}`, `GET/POST .../replies`, `PUT/DELETE .../reactions`, `PATCH /api/channels/{id}/read`, 마지막 멤버 탈퇴 시 자동 보관, `FOR SHARE`/`FOR UPDATE` 동시성 제어, PostgreSQL 기준 채널별 `unread_count`), `/chat` Slack 스타일 실시간 채팅 UI (인라인 메시지 수정/Soft Delete, 1단계 우측 스레드 패널, 8종 이모지 리액션, 공용 JWT Socket.IO `chat:message:new`/`updated`/`deleted`/`chat:thread:reply:new`/`chat:reaction:updated`/`chat:unread:updated`/`sync`/`chat:channel:removed`/`chat:read:updated`, 겹침 구간 `after_id` + 로드 메시지 `ids` 재연결 복구, 스마트 스크롤, Light/Dark Mode)
 - **Backlog (미구현 메뉴)**: `/users`, `/departments` (사이드바 `준비 중` 표시 및 안내 페이지 연결)
 
 ## Tech Stack
@@ -85,7 +85,7 @@ npm run dev
 ## 테스트 실행 방법
 
 ### Backend 통합 / 권한 / Socket.IO / 동시성 / 채팅 테스트
-PostgreSQL `Relay` 컨테이너가 실행 중이어야 하며, 테스트 생성 데이터는 종료 시 자동 정리됩니다 (`backend/tests/` 6개 스위트, 37개 테스트).
+PostgreSQL `Relay` 컨테이너가 실행 중이어야 하며, 테스트 생성 데이터는 종료 시 자동 정리됩니다 (`backend/tests/` 7개 스위트, 43개 테스트).
 ```bash
 cd backend
 .venv/bin/python -m compileall -q app tests
@@ -93,7 +93,7 @@ cd backend
 ```
 
 ### Frontend 단위 테스트 / 정적 검사 / 빌드
-`vitest` 5개 테스트 파일(28개 테스트), ESLint, TypeScript + Vite Build를 실행합니다.
+`vitest` 6개 테스트 파일(34개 테스트), ESLint, TypeScript + Vite Build를 실행합니다.
 ```bash
 cd frontend
 npm test
@@ -112,6 +112,9 @@ backend/.venv/bin/python tests/e2e/test_chat_ui_e2e.py
 
 # 실시간 채팅 Socket.IO E2E (3브라우저 양방향 수신, 채널 격리, 미읽음 배지, 오프라인 재연결 복구, 강퇴 차단, 공용 소켓 알림 회귀)
 backend/.venv/bin/python tests/e2e/test_realtime_chat_e2e.py
+
+# 채팅 고급 기능 E2E (메시지 수정/Soft Delete, 스레드 답글, 이모지 리액션, 오프라인 변경 재연결 복구, 비공개·강퇴 격리)
+backend/.venv/bin/python tests/e2e/test_chat_advanced_e2e.py
 ```
 
 ## 남은 기술부채 (운영 배포 전 검토 대상)
@@ -119,4 +122,6 @@ backend/.venv/bin/python tests/e2e/test_realtime_chat_e2e.py
 - `localStorage` 대신 `HttpOnly; Secure; SameSite` 쿠키 기반 토큰 저장 검토
 - 서버 측 토큰 폐기(Blacklist / Session Revocation) 정책
 - Socket.IO 장기 연결 중 사용자 비활성화 및 토큰 만료 즉시 감지 강화
+- 단일 프로세스 Socket.IO Manager 한계 (멀티 인스턴스 확장 시 Redis Adapter 필요)
+- 재연결 복구 보장 범위: 현재 화면에 로드된 메시지(`ids` 동기화) + 열린 스레드 + 5건 겹침 `after_id` 신규 메시지만 자동 동기화하며, 미로드 과거 페이지의 변경 사항은 해당 페이지 진입 시 REST로 조회됨
 - `passlib 1.7.4` + `bcrypt 4.3` 버전 조회 경고 정리

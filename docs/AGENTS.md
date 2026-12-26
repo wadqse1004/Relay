@@ -60,6 +60,8 @@ Database:
 - Never render user-authored chat messages as raw HTML; guard Enter-to-send against active IME composition and guard channel switches against stale async responses.
 - Share one JWT-authenticated Socket.IO connection across Notification (`user:{user_id}`) and Chat (`channel:{channel_id}`); enforce active channel membership on `chat:channel:join`, evict all user sessions on leave/kick after commit, and re-verify active membership/token expiry right before emitting `chat:message:new`.
 - Deduplicate realtime chat messages by `message.id` across REST responses, Socket events, and reconnect `after_id` recovery (using an overlap window to tolerate MVCC commit ordering), and keep PostgreSQL as the source of truth for channel `unread_count`.
+- Enforce author-only message edits and Soft Deletes (`is_deleted`/`deleted_at`) with consistent lock order (`channels FOR SHARE` → `channel_members FOR SHARE` → `messages FOR UPDATE`/`FOR SHARE` → `message_reactions`), never expose deleted original content in REST/Socket/thread previews, and block new edits/replies/reactions on deleted messages or archived channels.
+- Keep threads strictly 1-level (`parent_message_id` pointing to a top-level message in the same channel), separate replies from main channel lists/unread counts/read pointers, emit user-neutral reaction counts in shared rooms (never leak per-user `reacted_by_me`), and guard frontend state against delayed/out-of-order edit or reaction events resurrecting deleted messages.
 
 ## Database Rules
 

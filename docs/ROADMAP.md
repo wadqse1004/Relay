@@ -384,12 +384,23 @@
 - [x] Socket 재연결 시 채널 Room 재검증, 겹침 구간(`5`건) 기반 `after_id` 순차 복구 및 서버 `unread_count` 재동기화 구현
 - [x] Backend Socket.IO Chat 테스트(`backend/tests/test_socketio_chat.py`, 37/37), Frontend 실시간 단위 테스트(`ChatPage.test.tsx`, 28/28), 3-브라우저 Realtime Chat E2E(`tests/e2e/test_realtime_chat_e2e.py`) 및 기존 Chat UI/MVP E2E 회귀 검증 완료
 
+## Day 25 — Chat Advanced Features
+
+- [x] 메시지 수정 API (`PATCH /api/channels/{channel_id}/messages/{message_id}`) 구현: 작성자 본인·활성 멤버 검증, 삭제·보관 채널 차단, 4000자/공백 검증, 동일 본문 멱등성(이벤트 미발생), `is_edited`/`edited_at` 갱신 및 `created_at` 보존
+- [x] 메시지 Soft Delete API (`DELETE /api/channels/{channel_id}/messages/{message_id}`) 구현: 작성자 본인·반복 삭제 멱등성, REST/Socket/스레드 미리보기 어디에도 원본 본문 미노출, 삭제 후 수정·신규 답글·리액션 차단, 삭제 메시지의 채널 미읽음 제외 및 `chat:unread:sync` 동기화
+- [x] 1단계 스레드 답글 API (`GET/POST /api/channels/{channel_id}/messages/{message_id}/replies`) 구현: 중첩 스레드·타 채널 부모·삭제된 부모 신규 답글 차단, 기존 답글 조회 허용, 일반 채널 메시지 목록·미읽음·읽음 포인터에서 답글 분리, 배치 집계로 N+1 없는 `reply_count` 제공
+- [x] 이모지 리액션 API (`PUT/DELETE /api/channels/{channel_id}/messages/{message_id}/reactions`) 구현: 멱등 추가/제거, PostgreSQL `ON CONFLICT (message_id, user_id, emoji)` 동시성 중복 방지, N+1 없는 배치 집계(`count`, `reacted_by_me`), 일반 메시지 및 스레드 답글 공통 지원
+- [x] Socket.IO 실시간 동기화 확장: `chat:message:updated`, `chat:message:deleted`, `chat:thread:reply:new`, `chat:reaction:updated`(사용자 중립 집계 payload), `chat:unread:sync` 모두 DB `commit()` 이후 권한 재검증 후 best-effort emit
+- [x] 재연결 복구 안정화: 기존 `after_id` 신규 메시지 복구 + `GET /api/channels/{channel_id}/messages?ids=...` 로드 메시지 일괄 재동기화 + 열린 스레드 재동기화로 오프라인 중 수정·삭제·리액션·`reply_count` 복구(기존 `before_id` 페이지 및 스크롤 위치 유지)
+- [x] Frontend UI 구현: `MessageItem` 인라인 수정/삭제 확인/삭제 안내/8종 이모지 리액션 칩·피커, `ThreadPanel` 및 `useChatThread` 커스텀 훅(`ChannelMemberPanel`과 상호 배타 레이아웃, `MessageComposer` 재사용, 채널 전환 상태 정리, 역순/삭제 후 지연 수정 방어)
+- [x] Backend 고급 채팅 테스트(`backend/tests/test_chat_advanced.py`, 43/43), Frontend 단위 테스트(`chatMessages.test.ts` + `ChatPage.test.tsx`, 34/34), 3-브라우저 고급 채팅 E2E(`tests/e2e/test_chat_advanced_e2e.py`) 및 전체 MVP/Chat UI/Realtime E2E 회귀 검증 완료
+
 ## Backlog (Post-MVP)
 
-- [ ] Day 25: 메시지 수정/삭제, 스레드(`parent_message_id`), 리액션(`message_reactions`)
+- [ ] Day 26+: DIRECT / DM 채널, 파일 첨부, 메시지 전문 검색, 관리자 강제 메시지 삭제, 스레드 전용 읽음 포인터/알림 구독, 채팅 멘션 알림
 - [ ] `/users` 임직원 관리 CRUD
 - [ ] `/departments` 부서 관리 CRUD
-- [ ] Presence / Redis / Refresh Token Rotation / Mention 영속 테이블 검토
+- [ ] Presence / Redis / Refresh Token Rotation / Mention 영속 테이블 / 메시지 수정 원문 감사 이력 검토
 
 
 

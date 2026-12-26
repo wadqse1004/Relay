@@ -43,6 +43,10 @@ export type ChatUnreadUpdatedEvent = {
   created_at: string;
 };
 
+export type ChatUnreadSyncEvent = {
+  channel_id: number;
+};
+
 export type ChatChannelRemovedEvent = {
   channel_id: number;
   user_id: number;
@@ -52,6 +56,49 @@ export type ChatReadUpdatedEvent = {
   channel_id: number;
   user_id: number;
   last_read_message_id: number;
+};
+
+export type ChatMessageUpdatedEvent = {
+  id: number;
+  channel_id: number;
+  parent_message_id: number | null;
+  content: string;
+  is_edited: boolean;
+  edited_at: string | null;
+  updated_at: string;
+};
+
+export type ChatMessageDeletedEvent = {
+  id: number;
+  channel_id: number;
+  parent_message_id: number | null;
+  is_deleted: true;
+  deleted_at: string | null;
+  updated_at: string;
+  parent_reply_count: number | null;
+};
+
+export type ChatThreadReplyNewEvent = {
+  channel_id: number;
+  parent_message_id: number;
+  reply_count: number;
+  reply: MessageItem;
+};
+
+export type NeutralReactionCount = {
+  emoji: string;
+  count: number;
+};
+
+export type ChatReactionUpdatedEvent = {
+  channel_id: number;
+  message_id: number;
+  parent_message_id: number | null;
+  actor_id: number;
+  emoji: string;
+  action: "ADDED" | "REMOVED";
+  reactions: NeutralReactionCount[];
+  updated_at: string;
 };
 
 export type ChannelCreateRequest = {
@@ -106,6 +153,12 @@ export type ChannelReadUpdateResponse = {
   updated: boolean;
 };
 
+export type MessageReactionSummary = {
+  emoji: string;
+  count: number;
+  reacted_by_me: boolean;
+};
+
 export type MessageItem = {
   id: number;
   channel_id: number;
@@ -121,6 +174,8 @@ export type MessageItem = {
   deleted_at: string | null;
   created_at: string;
   updated_at: string;
+  reply_count?: number;
+  reactions?: MessageReactionSummary[];
 };
 
 export type MessageCreateRequest = {
@@ -128,14 +183,35 @@ export type MessageCreateRequest = {
   parent_message_id?: number | null;
 };
 
+export type MessageUpdateRequest = {
+  content: string;
+};
+
 export type MessageListParams = {
   limit?: number;
   before_id?: number;
   after_id?: number;
+  ids?: number[];
 };
 
 export type MessageListResponse = {
   items: MessageItem[];
   next_cursor: number | null;
   has_more: boolean;
+};
+
+export type ThreadReplyListResponse = {
+  parent_message: MessageItem;
+  items: MessageItem[];
+  next_cursor: number | null;
+  has_more: boolean;
+};
+
+export type MessageReactionMutationResponse = {
+  channel_id: number;
+  message_id: number;
+  parent_message_id: number | null;
+  emoji: string;
+  reacted_by_me: boolean;
+  reactions: MessageReactionSummary[];
 };

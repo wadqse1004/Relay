@@ -654,6 +654,11 @@ def update_read_position(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="현재 채널에 존재하는 메시지만 읽음 위치로 지정할 수 있습니다.",
             )
+        if target_message.parent_message_id is not None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="스레드 답글은 일반 채널 읽음 위치로 지정할 수 없습니다.",
+            )
 
         should_advance = True
         if member.last_read_message_id is not None:

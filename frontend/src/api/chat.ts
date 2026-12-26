@@ -11,6 +11,9 @@ import type {
   MessageItem,
   MessageListParams,
   MessageListResponse,
+  MessageReactionMutationResponse,
+  MessageUpdateRequest,
+  ThreadReplyListResponse,
 } from "../types/chat";
 
 export async function createChannel(
@@ -92,9 +95,85 @@ export async function getChannelMessages(
   channelId: number,
   params?: MessageListParams
 ): Promise<MessageListResponse> {
+  const queryParams: Record<string, string | number | undefined> = {
+    limit: params?.limit,
+    before_id: params?.before_id,
+    after_id: params?.after_id,
+    ids: params?.ids && params.ids.length > 0 ? params.ids.join(",") : undefined,
+  };
   const response = await apiClient.get<MessageListResponse>(
     `/api/channels/${channelId}/messages`,
+    { params: queryParams }
+  );
+  return response.data;
+}
+
+export async function updateChannelMessage(
+  channelId: number,
+  messageId: number,
+  payload: MessageUpdateRequest
+): Promise<MessageItem> {
+  const response = await apiClient.patch<MessageItem>(
+    `/api/channels/${channelId}/messages/${messageId}`,
+    payload
+  );
+  return response.data;
+}
+
+export async function deleteChannelMessage(
+  channelId: number,
+  messageId: number
+): Promise<MessageItem> {
+  const response = await apiClient.delete<MessageItem>(
+    `/api/channels/${channelId}/messages/${messageId}`
+  );
+  return response.data;
+}
+
+export async function getThreadReplies(
+  channelId: number,
+  parentMessageId: number,
+  params?: Omit<MessageListParams, "ids">
+): Promise<ThreadReplyListResponse> {
+  const response = await apiClient.get<ThreadReplyListResponse>(
+    `/api/channels/${channelId}/messages/${parentMessageId}/replies`,
     { params }
+  );
+  return response.data;
+}
+
+export async function createThreadReply(
+  channelId: number,
+  parentMessageId: number,
+  payload: { content: string }
+): Promise<MessageItem> {
+  const response = await apiClient.post<MessageItem>(
+    `/api/channels/${channelId}/messages/${parentMessageId}/replies`,
+    payload
+  );
+  return response.data;
+}
+
+export async function addMessageReaction(
+  channelId: number,
+  messageId: number,
+  emoji: string
+): Promise<MessageReactionMutationResponse> {
+  const response = await apiClient.put<MessageReactionMutationResponse>(
+    `/api/channels/${channelId}/messages/${messageId}/reactions`,
+    { emoji }
+  );
+  return response.data;
+}
+
+export async function removeMessageReaction(
+  channelId: number,
+  messageId: number,
+  emoji: string
+): Promise<MessageReactionMutationResponse> {
+  const response = await apiClient.delete<MessageReactionMutationResponse>(
+    `/api/channels/${channelId}/messages/${messageId}/reactions`,
+    { data: { emoji } }
   );
   return response.data;
 }

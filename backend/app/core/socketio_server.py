@@ -24,7 +24,12 @@ NOTIFICATION_NEW_EVENT = "notification:new"
 CHAT_CHANNEL_JOIN_EVENT = "chat:channel:join"
 CHAT_CHANNEL_LEAVE_EVENT = "chat:channel:leave"
 CHAT_MESSAGE_NEW_EVENT = "chat:message:new"
+CHAT_MESSAGE_UPDATED_EVENT = "chat:message:updated"
+CHAT_MESSAGE_DELETED_EVENT = "chat:message:deleted"
+CHAT_THREAD_REPLY_NEW_EVENT = "chat:thread:reply:new"
+CHAT_REACTION_UPDATED_EVENT = "chat:reaction:updated"
 CHAT_UNREAD_UPDATED_EVENT = "chat:unread:updated"
+CHAT_UNREAD_SYNC_EVENT = "chat:unread:sync"
 CHAT_CHANNEL_REMOVED_EVENT = "chat:channel:removed"
 CHAT_READ_UPDATED_EVENT = "chat:read:updated"
 
@@ -332,14 +337,14 @@ async def emit_notification(recipient_id: int, payload: dict) -> None:
     )
 
 
-async def emit_chat_message(channel_id: int, message_payload: dict) -> None:
+async def _emit_to_verified_channel_room(
+    channel_id: int,
+    event_name: str,
+    payload: dict,
+) -> set[int]:
     """
-    DB commit 이후 호출되는 채팅 메시지 실시간 전송:
-    1. PostgreSQL에서 최신 활성 멤버 목록 재조회
-    2. channel:{channel_id} Room 내 만료/권한 상실 세션 즉시 제거
-    3. channel:{channel_id} Room에 chat:message:new emit
-    4. 발신자 외 활성 멤버의 user:{user_id} Room에 최소 미읽음 갱신 이벤트 emit
-       (비공개 채널명·메시지 본문 미포함)
+    최신 DB 활성 멤버 목록으로 channel:{channel_id} Room의 권한을 재검증한 뒤
+    이벤트를 전송하고 활성 멤버 ID 집합을 반환한다.
     """
     with SessionLocal() as db:
         active_member_ids = set(
@@ -351,15 +356,29 @@ async def emit_chat_message(channel_id: int, message_payload: dict) -> None:
         channel_room, active_member_ids
     )
     await sio.emit(
-        CHAT_MESSAGE_NEW_EVENT,
-        message_payload,
+        event_name,
+        payload,
         room=channel_room,
     )
     logger.info(
-        "chat message emit channel_id=%s message_id=%s room=%s",
+        "chat event emit event=%s channel_id=%s room=%s",
+        event_name,
         channel_id,
-        message_payload.get("id"),
         channel_room,
+    )
+    return active_member_ids
+
+
+async def emit_chat_message(channel_id: int, message_payload: dict) -> None:
+    """
+    DB commit 이후 호출되는 최상위 채팅 메시지 실시간 전송:
+    1. PostgreSQL에서 최신 활성 멤버 목록 재조회 및 권한 상실 세션 즉시 제거
+    2. channel:{channel_id} Room에 chat:message:new emit
+    3. 발신자 외 활성 멤버의 user:{user_id} Room에 최소 미읽음 갱신 이벤트 emit
+       (비공개 채널명·메시지 본문 미포함)
+    """
+    active_member_ids = await _emit_to_verified_channel_room(
+        channel_id, CHAT_MESSAGE_NEW_EVENT, message_payload
     )
 
     sender_id = message_payload.get("sender_id")
@@ -380,6 +399,55 @@ async def emit_chat_message(channel_id: int, message_payload: dict) -> None:
             unread_payload,
             room=user_room,
         )
+
+
+async def emit_chat_message_updated(
+    channel_id: int,
+    payload: dict,
+) -> None:
+    await _emit_to_verified_channel_room(
+        channel_id, CHAT_MESSAGE_UPDATED_EVENT, payload
+    )
+
+
+async def emit_chat_message_deleted(
+    channel_id: int,
+    payload: dict,
+    is_top_level: bool = True,
+) -> None:
+    active_member_ids = await _emit_to_verified_channel_room(
+        channel_id, CHAT_MESSAGE_DELETED_EVENT, payload
+    )
+
+    if is_top_level:
+        sync_payload = {"channel_id": channel_id}
+        for member_user_id in active_member_ids:
+            user_room = get_user_room(member_user_id)
+            await _disconnect_expired_room_sessions(user_room)
+            await sio.emit(
+                CHAT_UNREAD_SYNC_EVENT,
+                sync_payload,
+                room=user_room,
+            )
+
+
+async def emit_chat_thread_reply(
+    channel_id: int,
+    payload: dict,
+) -> None:
+    """스레드 답글은 chat:thread:reply:new로만 전송하며 일반 채널 미읽음에는 영향을 주지 않는다."""
+    await _emit_to_verified_channel_room(
+        channel_id, CHAT_THREAD_REPLY_NEW_EVENT, payload
+    )
+
+
+async def emit_chat_reaction_updated(
+    channel_id: int,
+    payload: dict,
+) -> None:
+    await _emit_to_verified_channel_room(
+        channel_id, CHAT_REACTION_UPDATED_EVENT, payload
+    )
 
 
 async def remove_user_from_channel_rooms(
@@ -425,6 +493,7 @@ async def emit_chat_read_updated(
         CHAT_READ_UPDATED_EVENT,
         {
             "channel_id": channel_id,
+            "user_id": user_id,
             "last_read_message_id": last_read_message_id,
         },
         room=user_room,
@@ -482,6 +551,60 @@ def emit_chat_message_after_commit(
         channel_id,
         message_payload,
         label=f"chat message emit channel_id={channel_id} message_id={message_id}",
+    )
+
+
+def emit_chat_message_updated_after_commit(
+    channel_id: int,
+    payload: dict,
+) -> None:
+    message_id = payload.get("id")
+    _dispatch_async_best_effort(
+        emit_chat_message_updated,
+        channel_id,
+        payload,
+        label=f"chat message updated emit channel_id={channel_id} message_id={message_id}",
+    )
+
+
+def emit_chat_message_deleted_after_commit(
+    channel_id: int,
+    payload: dict,
+    is_top_level: bool = True,
+) -> None:
+    message_id = payload.get("id")
+    _dispatch_async_best_effort(
+        emit_chat_message_deleted,
+        channel_id,
+        payload,
+        is_top_level,
+        label=f"chat message deleted emit channel_id={channel_id} message_id={message_id}",
+    )
+
+
+def emit_chat_thread_reply_after_commit(
+    channel_id: int,
+    payload: dict,
+) -> None:
+    reply_id = (payload.get("reply") or {}).get("id")
+    _dispatch_async_best_effort(
+        emit_chat_thread_reply,
+        channel_id,
+        payload,
+        label=f"chat thread reply emit channel_id={channel_id} reply_id={reply_id}",
+    )
+
+
+def emit_chat_reaction_updated_after_commit(
+    channel_id: int,
+    payload: dict,
+) -> None:
+    message_id = payload.get("message_id")
+    _dispatch_async_best_effort(
+        emit_chat_reaction_updated,
+        channel_id,
+        payload,
+        label=f"chat reaction updated emit channel_id={channel_id} message_id={message_id}",
     )
 
 

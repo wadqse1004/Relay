@@ -193,6 +193,7 @@ def count_unread_messages_for_member(
 
     stmt = select(func.count(Message.id)).where(
         Message.channel_id == channel_id,
+        Message.parent_message_id.is_(None),
         Message.is_active.is_(True),
         Message.is_deleted.is_(False),
         Message.sender_id != viewer_id,
@@ -293,6 +294,7 @@ def find_visible_channels(
         select(func.count(unread_msg.id))
         .where(
             unread_msg.channel_id == Channel.id,
+            unread_msg.parent_message_id.is_(None),
             unread_msg.is_active.is_(True),
             unread_msg.is_deleted.is_(False),
             unread_msg.sender_id != viewer_id,

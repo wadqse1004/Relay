@@ -6,6 +6,9 @@ type MessageComposerProps = {
   channelName: string;
   disabled: boolean;
   disabledReason?: string;
+  ariaLabel?: string;
+  placeholderText?: string;
+  submitLabel?: string;
   onSend: (content: string) => Promise<void>;
 };
 
@@ -13,6 +16,9 @@ export default function MessageComposer({
   channelName,
   disabled,
   disabledReason,
+  ariaLabel = "메시지 입력",
+  placeholderText,
+  submitLabel = "전송",
   onSend,
 }: MessageComposerProps) {
   const [content, setContent] = useState("");
@@ -81,6 +87,9 @@ export default function MessageComposer({
 
   const charCount = content.length;
   const isOverLimit = charCount > MAX_MESSAGE_LENGTH;
+  const defaultPlaceholder =
+    placeholderText ??
+    `#${channelName}에 메시지 보내기 (Enter 전송, Shift+Enter 줄바꿈)`;
 
   return (
     <form className="chat-composer" onSubmit={handleSubmit}>
@@ -98,7 +107,7 @@ export default function MessageComposer({
 
       <div className="chat-composer-input-row">
         <textarea
-          aria-label="메시지 입력"
+          aria-label={ariaLabel}
           value={content}
           onChange={(event) => {
             setContent(event.target.value);
@@ -116,7 +125,7 @@ export default function MessageComposer({
           placeholder={
             disabled
               ? disabledReason ?? "메시지를 입력할 수 없습니다."
-              : `#${channelName}에 메시지 보내기 (Enter 전송, Shift+Enter 줄바꿈)`
+              : defaultPlaceholder
           }
           rows={2}
           disabled={disabled || isSending}
@@ -127,7 +136,7 @@ export default function MessageComposer({
           className="chat-primary-button chat-send-button"
           disabled={disabled || isSending || isOverLimit}
         >
-          {isSending ? "전송 중..." : "전송"}
+          {isSending ? "전송 중..." : submitLabel}
         </button>
       </div>
 

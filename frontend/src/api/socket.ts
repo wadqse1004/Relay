@@ -4,7 +4,12 @@ import { API_BASE_URL, getAccessToken } from "./client";
 import type {
   ChatChannelJoinAck,
   ChatChannelRemovedEvent,
+  ChatMessageDeletedEvent,
+  ChatMessageUpdatedEvent,
+  ChatReactionUpdatedEvent,
   ChatReadUpdatedEvent,
+  ChatThreadReplyNewEvent,
+  ChatUnreadSyncEvent,
   ChatUnreadUpdatedEvent,
   MessageItem,
   SocketConnectionStatus,
@@ -15,7 +20,20 @@ export type NotificationListener = (notification: NotificationItem) => void;
 export type SocketReconnectListener = () => void;
 export type SocketStatusListener = (status: SocketConnectionStatus) => void;
 export type ChatMessageListener = (message: MessageItem) => void;
+export type ChatMessageUpdatedListener = (
+  event: ChatMessageUpdatedEvent
+) => void;
+export type ChatMessageDeletedListener = (
+  event: ChatMessageDeletedEvent
+) => void;
+export type ChatThreadReplyNewListener = (
+  event: ChatThreadReplyNewEvent
+) => void;
+export type ChatReactionUpdatedListener = (
+  event: ChatReactionUpdatedEvent
+) => void;
 export type ChatUnreadUpdatedListener = (event: ChatUnreadUpdatedEvent) => void;
+export type ChatUnreadSyncListener = (event: ChatUnreadSyncEvent) => void;
 export type ChatChannelRemovedListener = (
   event: ChatChannelRemovedEvent
 ) => void;
@@ -26,7 +44,12 @@ const NOTIFICATION_NEW_EVENT = "notification:new";
 const CHAT_CHANNEL_JOIN_EVENT = "chat:channel:join";
 const CHAT_CHANNEL_LEAVE_EVENT = "chat:channel:leave";
 const CHAT_MESSAGE_NEW_EVENT = "chat:message:new";
+const CHAT_MESSAGE_UPDATED_EVENT = "chat:message:updated";
+const CHAT_MESSAGE_DELETED_EVENT = "chat:message:deleted";
+const CHAT_THREAD_REPLY_NEW_EVENT = "chat:thread:reply:new";
+const CHAT_REACTION_UPDATED_EVENT = "chat:reaction:updated";
 const CHAT_UNREAD_UPDATED_EVENT = "chat:unread:updated";
+const CHAT_UNREAD_SYNC_EVENT = "chat:unread:sync";
 const CHAT_CHANNEL_REMOVED_EVENT = "chat:channel:removed";
 const CHAT_READ_UPDATED_EVENT = "chat:read:updated";
 const CHANNEL_JOIN_ACK_TIMEOUT_MS = 5000;
@@ -44,7 +67,12 @@ const registeredListeners = new Set<NotificationListener>();
 const reconnectListeners = new Set<SocketReconnectListener>();
 const statusListeners = new Set<SocketStatusListener>();
 const chatMessageListeners = new Set<ChatMessageListener>();
+const chatMessageUpdatedListeners = new Set<ChatMessageUpdatedListener>();
+const chatMessageDeletedListeners = new Set<ChatMessageDeletedListener>();
+const chatThreadReplyNewListeners = new Set<ChatThreadReplyNewListener>();
+const chatReactionUpdatedListeners = new Set<ChatReactionUpdatedListener>();
 const chatUnreadListeners = new Set<ChatUnreadUpdatedListener>();
+const chatUnreadSyncListeners = new Set<ChatUnreadSyncListener>();
 const chatChannelRemovedListeners = new Set<ChatChannelRemovedListener>();
 const chatReadListeners = new Set<ChatReadUpdatedListener>();
 
@@ -149,8 +177,23 @@ function ensureSocket(userId: number, accessToken: string): Socket {
   chatMessageListeners.forEach((listener) => {
     socket.on(CHAT_MESSAGE_NEW_EVENT, listener);
   });
+  chatMessageUpdatedListeners.forEach((listener) => {
+    socket.on(CHAT_MESSAGE_UPDATED_EVENT, listener);
+  });
+  chatMessageDeletedListeners.forEach((listener) => {
+    socket.on(CHAT_MESSAGE_DELETED_EVENT, listener);
+  });
+  chatThreadReplyNewListeners.forEach((listener) => {
+    socket.on(CHAT_THREAD_REPLY_NEW_EVENT, listener);
+  });
+  chatReactionUpdatedListeners.forEach((listener) => {
+    socket.on(CHAT_REACTION_UPDATED_EVENT, listener);
+  });
   chatUnreadListeners.forEach((listener) => {
     socket.on(CHAT_UNREAD_UPDATED_EVENT, listener);
+  });
+  chatUnreadSyncListeners.forEach((listener) => {
+    socket.on(CHAT_UNREAD_SYNC_EVENT, listener);
   });
   chatChannelRemovedListeners.forEach((listener) => {
     socket.on(CHAT_CHANNEL_REMOVED_EVENT, listener);
@@ -306,6 +349,74 @@ export function onChatMessage(listener: ChatMessageListener): () => void {
   };
 }
 
+export function onChatMessageUpdated(
+  listener: ChatMessageUpdatedListener
+): () => void {
+  if (!chatMessageUpdatedListeners.has(listener)) {
+    chatMessageUpdatedListeners.add(listener);
+    if (socketInstance) {
+      socketInstance.on(CHAT_MESSAGE_UPDATED_EVENT, listener);
+    }
+  }
+
+  return () => {
+    if (chatMessageUpdatedListeners.delete(listener) && socketInstance) {
+      socketInstance.off(CHAT_MESSAGE_UPDATED_EVENT, listener);
+    }
+  };
+}
+
+export function onChatMessageDeleted(
+  listener: ChatMessageDeletedListener
+): () => void {
+  if (!chatMessageDeletedListeners.has(listener)) {
+    chatMessageDeletedListeners.add(listener);
+    if (socketInstance) {
+      socketInstance.on(CHAT_MESSAGE_DELETED_EVENT, listener);
+    }
+  }
+
+  return () => {
+    if (chatMessageDeletedListeners.delete(listener) && socketInstance) {
+      socketInstance.off(CHAT_MESSAGE_DELETED_EVENT, listener);
+    }
+  };
+}
+
+export function onChatThreadReplyNew(
+  listener: ChatThreadReplyNewListener
+): () => void {
+  if (!chatThreadReplyNewListeners.has(listener)) {
+    chatThreadReplyNewListeners.add(listener);
+    if (socketInstance) {
+      socketInstance.on(CHAT_THREAD_REPLY_NEW_EVENT, listener);
+    }
+  }
+
+  return () => {
+    if (chatThreadReplyNewListeners.delete(listener) && socketInstance) {
+      socketInstance.off(CHAT_THREAD_REPLY_NEW_EVENT, listener);
+    }
+  };
+}
+
+export function onChatReactionUpdated(
+  listener: ChatReactionUpdatedListener
+): () => void {
+  if (!chatReactionUpdatedListeners.has(listener)) {
+    chatReactionUpdatedListeners.add(listener);
+    if (socketInstance) {
+      socketInstance.on(CHAT_REACTION_UPDATED_EVENT, listener);
+    }
+  }
+
+  return () => {
+    if (chatReactionUpdatedListeners.delete(listener) && socketInstance) {
+      socketInstance.off(CHAT_REACTION_UPDATED_EVENT, listener);
+    }
+  };
+}
+
 export function onChatUnreadUpdated(
   listener: ChatUnreadUpdatedListener
 ): () => void {
@@ -319,6 +430,23 @@ export function onChatUnreadUpdated(
   return () => {
     if (chatUnreadListeners.delete(listener) && socketInstance) {
       socketInstance.off(CHAT_UNREAD_UPDATED_EVENT, listener);
+    }
+  };
+}
+
+export function onChatUnreadSync(
+  listener: ChatUnreadSyncListener
+): () => void {
+  if (!chatUnreadSyncListeners.has(listener)) {
+    chatUnreadSyncListeners.add(listener);
+    if (socketInstance) {
+      socketInstance.on(CHAT_UNREAD_SYNC_EVENT, listener);
+    }
+  }
+
+  return () => {
+    if (chatUnreadSyncListeners.delete(listener) && socketInstance) {
+      socketInstance.off(CHAT_UNREAD_SYNC_EVENT, listener);
     }
   };
 }

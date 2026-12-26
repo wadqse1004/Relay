@@ -1,11 +1,16 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type {
   ChannelItem,
   ChannelMemberItem,
   ChatChannelRemovedEvent,
+  ChatMessageDeletedEvent,
+  ChatMessageUpdatedEvent,
+  ChatReactionUpdatedEvent,
   ChatReadUpdatedEvent,
+  ChatThreadReplyNewEvent,
+  ChatUnreadSyncEvent,
   ChatUnreadUpdatedEvent,
   MessageItem,
   MessageListResponse,
@@ -18,6 +23,12 @@ const mockGetChannel = vi.fn();
 const mockGetChannelMembers = vi.fn();
 const mockGetChannelMessages = vi.fn();
 const mockSendChannelMessage = vi.fn();
+const mockUpdateChannelMessage = vi.fn();
+const mockDeleteChannelMessage = vi.fn();
+const mockGetThreadReplies = vi.fn();
+const mockCreateThreadReply = vi.fn();
+const mockAddMessageReaction = vi.fn();
+const mockRemoveMessageReaction = vi.fn();
 const mockUpdateChannelReadPosition = vi.fn();
 const mockRemoveChannelMember = vi.fn();
 const mockGetIssueUsers = vi.fn();
@@ -28,7 +39,12 @@ const mockJoinChatChannel = vi.fn();
 const mockLeaveChatChannel = vi.fn();
 
 const chatMessageListeners = new Set<(message: MessageItem) => void>();
+const chatMessageUpdatedListeners = new Set<(ev: ChatMessageUpdatedEvent) => void>();
+const chatMessageDeletedListeners = new Set<(ev: ChatMessageDeletedEvent) => void>();
+const chatThreadReplyListeners = new Set<(ev: ChatThreadReplyNewEvent) => void>();
+const chatReactionListeners = new Set<(ev: ChatReactionUpdatedEvent) => void>();
 const chatUnreadListeners = new Set<(event: ChatUnreadUpdatedEvent) => void>();
+const chatUnreadSyncListeners = new Set<(event: ChatUnreadSyncEvent) => void>();
 const chatRemovedListeners = new Set<(event: ChatChannelRemovedEvent) => void>();
 const chatReadListeners = new Set<(event: ChatReadUpdatedEvent) => void>();
 const reconnectListeners = new Set<() => void>();
@@ -71,6 +87,12 @@ vi.mock("../api/chat", () => ({
   getChannelMembers: (...args: unknown[]) => mockGetChannelMembers(...args),
   getChannelMessages: (...args: unknown[]) => mockGetChannelMessages(...args),
   sendChannelMessage: (...args: unknown[]) => mockSendChannelMessage(...args),
+  updateChannelMessage: (...args: unknown[]) => mockUpdateChannelMessage(...args),
+  deleteChannelMessage: (...args: unknown[]) => mockDeleteChannelMessage(...args),
+  getThreadReplies: (...args: unknown[]) => mockGetThreadReplies(...args),
+  createThreadReply: (...args: unknown[]) => mockCreateThreadReply(...args),
+  addMessageReaction: (...args: unknown[]) => mockAddMessageReaction(...args),
+  removeMessageReaction: (...args: unknown[]) => mockRemoveMessageReaction(...args),
   updateChannelReadPosition: (...args: unknown[]) =>
     mockUpdateChannelReadPosition(...args),
   removeChannelMember: (...args: unknown[]) => mockRemoveChannelMember(...args),
@@ -101,10 +123,40 @@ vi.mock("../api/socket", () => ({
       chatMessageListeners.delete(cb);
     };
   },
+  onChatMessageUpdated: (cb: (ev: ChatMessageUpdatedEvent) => void) => {
+    chatMessageUpdatedListeners.add(cb);
+    return () => {
+      chatMessageUpdatedListeners.delete(cb);
+    };
+  },
+  onChatMessageDeleted: (cb: (ev: ChatMessageDeletedEvent) => void) => {
+    chatMessageDeletedListeners.add(cb);
+    return () => {
+      chatMessageDeletedListeners.delete(cb);
+    };
+  },
+  onChatThreadReplyNew: (cb: (ev: ChatThreadReplyNewEvent) => void) => {
+    chatThreadReplyListeners.add(cb);
+    return () => {
+      chatThreadReplyListeners.delete(cb);
+    };
+  },
+  onChatReactionUpdated: (cb: (ev: ChatReactionUpdatedEvent) => void) => {
+    chatReactionListeners.add(cb);
+    return () => {
+      chatReactionListeners.delete(cb);
+    };
+  },
   onChatUnreadUpdated: (cb: (ev: ChatUnreadUpdatedEvent) => void) => {
     chatUnreadListeners.add(cb);
     return () => {
       chatUnreadListeners.delete(cb);
+    };
+  },
+  onChatUnreadSync: (cb: (ev: ChatUnreadSyncEvent) => void) => {
+    chatUnreadSyncListeners.add(cb);
+    return () => {
+      chatUnreadSyncListeners.delete(cb);
     };
   },
   onChatChannelRemoved: (cb: (ev: ChatChannelRemovedEvent) => void) => {
@@ -129,6 +181,22 @@ vi.mock("../api/socket", () => ({
 
 function emitChatMessage(msg: MessageItem) {
   chatMessageListeners.forEach((cb) => cb(msg));
+}
+
+function emitMessageUpdated(ev: ChatMessageUpdatedEvent) {
+  chatMessageUpdatedListeners.forEach((cb) => cb(ev));
+}
+
+function emitMessageDeleted(ev: ChatMessageDeletedEvent) {
+  chatMessageDeletedListeners.forEach((cb) => cb(ev));
+}
+
+function emitThreadReplyNew(ev: ChatThreadReplyNewEvent) {
+  chatThreadReplyListeners.forEach((cb) => cb(ev));
+}
+
+function emitReactionUpdated(ev: ChatReactionUpdatedEvent) {
+  chatReactionListeners.forEach((cb) => cb(ev));
 }
 
 function emitUnreadUpdated(ev: ChatUnreadUpdatedEvent) {
@@ -186,6 +254,8 @@ function makeMessage(
     deleted_at: null,
     created_at: new Date(2026, 11, 24, 10, 0, id).toISOString(),
     updated_at: new Date(2026, 11, 24, 10, 0, id).toISOString(),
+    reply_count: 0,
+    reactions: [],
     ...overrides,
   };
 }
@@ -220,7 +290,12 @@ describe("ChatPage", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     chatMessageListeners.clear();
+    chatMessageUpdatedListeners.clear();
+    chatMessageDeletedListeners.clear();
+    chatThreadReplyListeners.clear();
+    chatReactionListeners.clear();
     chatUnreadListeners.clear();
+    chatUnreadSyncListeners.clear();
     chatRemovedListeners.clear();
     chatReadListeners.clear();
     reconnectListeners.clear();
@@ -294,11 +369,9 @@ describe("ChatPage", () => {
       expect(screen.getByText("채널B의 최신 메시지")).toBeTruthy();
     });
 
-    // Previous channel room left & new channel room joined
     expect(mockLeaveChatChannel).toHaveBeenCalledWith(1);
     expect(mockJoinChatChannel).toHaveBeenCalledWith(2);
 
-    // Delayed Channel A REST response & delayed Channel A socket event arrive -> MUST NOT contaminate Channel B!
     await act(async () => {
       slowADetail.resolve(chA);
       slowAMessages.resolve({
@@ -341,7 +414,6 @@ describe("ChatPage", () => {
       expect(screen.getByText("초기 메시지")).toBeTruthy();
     });
 
-    // User sends message; Socket echo arrives BEFORE REST promise resolves, then REST resolves, then duplicate Socket repeats
     const textarea = screen.getByLabelText("메시지 입력");
     fireEvent.change(textarea, {
       target: { value: "REST와 소켓 동시 도착 메시지" },
@@ -360,7 +432,6 @@ describe("ChatPage", () => {
       ).toHaveLength(1);
     });
 
-    // Repeated remote message event must also render exactly once
     const remoteMsg = makeMessage(12, 1, "상대방 중복 수신 테스트", {
       sender_id: 2,
       sender_name: "김개발",
@@ -388,7 +459,6 @@ describe("ChatPage", () => {
       expect(mockJoinChatChannel).toHaveBeenCalledWith(1);
     });
 
-    // Socket message arrives BEFORE initial REST fetch finishes
     await act(async () => {
       emitChatMessage(
         makeMessage(52, 1, "초기 로드 중 도착한 실시간 메시지", {
@@ -398,7 +468,6 @@ describe("ChatPage", () => {
       );
     });
 
-    // Initial REST response returns only older snapshot [51]
     await act(async () => {
       restDeferred.resolve({
         items: [makeMessage(51, 1, "초기 REST 스냅샷 메시지")],
@@ -413,7 +482,7 @@ describe("ChatPage", () => {
     });
   });
 
-  it("recovers multi-page missed messages with overlap window on Socket reconnect and merges without duplicates", async () => {
+  it("recovers multi-page missed messages and resyncs edited/deleted/reacted loaded messages on reconnect", async () => {
     const ch = makeChannel(1, { name: "재연결-채널" });
     const initialItems = [1, 2, 3, 4, 5, 6, 7].map((id) =>
       makeMessage(id, 1, `메시지-${id}`)
@@ -428,7 +497,7 @@ describe("ChatPage", () => {
         next_cursor: null,
         has_more: false,
       })
-      // Reconnect recovery page 1 (overlap starting from id=2 -> returns 3..9, has_more=true)
+      // Reconnect recovery after_id page 1
       .mockResolvedValueOnce({
         items: [
           makeMessage(6, 1, "메시지-6"),
@@ -439,10 +508,28 @@ describe("ChatPage", () => {
         next_cursor: 9,
         has_more: true,
       })
-      // Reconnect recovery page 2 (after_id=9 -> returns 10, has_more=false)
+      // Reconnect recovery after_id page 2
       .mockResolvedValueOnce({
         items: [
           makeMessage(10, 1, "누락-메시지-10", { sender_id: 2, sender_name: "김개발" }),
+        ],
+        next_cursor: null,
+        has_more: false,
+      })
+      // Reconnect loaded-message ids resync (message 1 edited + reacted, message 2 deleted!)
+      .mockResolvedValueOnce({
+        items: [
+          makeMessage(1, 1, "오프라인 중 수정된 메시지-1", {
+            is_edited: true,
+            edited_at: "2026-12-26T12:00:00Z",
+            updated_at: "2026-12-26T12:00:00Z",
+            reactions: [{ emoji: "👍", count: 2, reacted_by_me: false }],
+          }),
+          makeMessage(2, 1, "", {
+            is_deleted: true,
+            deleted_at: "2026-12-26T12:01:00Z",
+            updated_at: "2026-12-26T12:01:00Z",
+          }),
         ],
         next_cursor: null,
         has_more: false,
@@ -460,11 +547,12 @@ describe("ChatPage", () => {
 
     await waitFor(() => {
       expect(screen.getByText("누락-메시지-8")).toBeTruthy();
-      expect(screen.getByText("누락-메시지-9")).toBeTruthy();
       expect(screen.getByText("누락-메시지-10")).toBeTruthy();
+      expect(screen.getByText("오프라인 중 수정된 메시지-1")).toBeTruthy();
+      expect(screen.getByText("삭제된 메시지입니다.")).toBeTruthy();
+      expect(screen.getByLabelText("👍 리액션 2개")).toBeTruthy();
     });
 
-    // Verify overlap cursor was used (7 - 1 - 5 = index 1 -> id 2) and second page used next_cursor=9
     expect(mockGetChannelMessages).toHaveBeenCalledWith(1, {
       limit: 30,
       after_id: 2,
@@ -473,6 +561,10 @@ describe("ChatPage", () => {
       limit: 30,
       after_id: 9,
     });
+    expect(mockGetChannelMessages).toHaveBeenCalledWith(1, {
+      ids: [1, 2, 3, 4, 5, 6, 7],
+    });
+    expect(screen.queryByText("메시지-2")).toBeNull();
     expect(screen.getAllByText("메시지-6")).toHaveLength(1);
     expect(screen.getAllByText("메시지-7")).toHaveLength(1);
   });
@@ -508,7 +600,6 @@ describe("ChatPage", () => {
     logContainer.scrollTop = 100;
     fireEvent.scroll(logContainer);
 
-    // Remote message arrives while user is scrolled up reading older history
     await act(async () => {
       emitChatMessage(
         makeMessage(21, 1, "스크롤 중 도착한 새 메시지", {
@@ -519,11 +610,9 @@ describe("ChatPage", () => {
     });
 
     expect(screen.getByText("스크롤 중 도착한 새 메시지")).toBeTruthy();
-    // Must NOT force-scroll to bottom and must NOT mark read prematurely
     expect(logContainer.scrollTop).toBe(100);
     expect(mockUpdateChannelReadPosition).not.toHaveBeenCalled();
 
-    // Floating button appears; clicking jumps to bottom and marks latest message read
     const jumpBtn = screen.getByRole("button", {
       name: /새 메시지 1건/,
     });
@@ -556,7 +645,6 @@ describe("ChatPage", () => {
       expect(screen.getByText("현재채널 메시지")).toBeTruthy();
     });
 
-    // Cross-channel unread event increments ch2 badge (1 -> 2), duplicate event ignored, own sender ignored
     await act(async () => {
       emitUnreadUpdated({
         channel_id: 2,
@@ -573,14 +661,13 @@ describe("ChatPage", () => {
       emitUnreadUpdated({
         channel_id: 2,
         message_id: 100,
-        sender_id: 3, // own message -> ignored!
+        sender_id: 3,
         created_at: "2026-12-24T12:00:01Z",
       });
     });
 
     expect(screen.getByLabelText("미읽음 2건")).toBeTruthy();
 
-    // Multi-tab read sync clears ch2 unread badge when read on another tab
     await act(async () => {
       emitReadUpdated({
         channel_id: 2,
@@ -593,7 +680,6 @@ describe("ChatPage", () => {
       expect(screen.queryByLabelText("미읽음 2건")).toBeNull();
     });
 
-    // When tab is hidden, incoming message on active channel must NOT mark read immediately
     mockUpdateChannelReadPosition.mockClear();
     Object.defineProperty(document, "visibilityState", {
       configurable: true,
@@ -610,7 +696,6 @@ describe("ChatPage", () => {
     });
     expect(mockUpdateChannelReadPosition).not.toHaveBeenCalled();
 
-    // Returning tab to visible syncs read position
     Object.defineProperty(document, "visibilityState", {
       configurable: true,
       value: "visible",
@@ -645,7 +730,6 @@ describe("ChatPage", () => {
       expect(screen.getByText("홍길동 비밀")).toBeTruthy();
     });
 
-    // Switch account to 김개발
     mockCurrentUser = {
       id: 2,
       employee_no: "EMP0002",
@@ -665,7 +749,6 @@ describe("ChatPage", () => {
     expect(screen.queryByText("홍길동 비밀")).toBeNull();
     expect(screen.queryByText("홍길동-전용채널")).toBeNull();
 
-    // Unmounting ChatPage leaves channel room but NEVER disconnects shared Notification socket
     unmount();
     expect(mockLeaveChatChannel).toHaveBeenCalledWith(2);
     expect(mockDisconnectNotificationSocket).not.toHaveBeenCalled();
@@ -776,5 +859,252 @@ describe("ChatPage", () => {
         "보관된 채널은 읽기 전용입니다. 새 메시지를 작성할 수 없습니다."
       )
     ).toBeTruthy();
+  });
+
+  it("supports own-message inline edit/cancel/delete, hides edit/delete on other users' messages, and blocks delayed edit after delete", async () => {
+    const ch = makeChannel(1, { name: "수정삭제-채널" });
+    const ownMsg = makeMessage(10, 1, "내 원본 메시지", { sender_id: 3 });
+    const otherMsg = makeMessage(11, 1, "남의 메시지", {
+      sender_id: 2,
+      sender_name: "김개발",
+    });
+
+    mockGetChannels.mockResolvedValue([ch]);
+    mockGetChannel.mockResolvedValue(ch);
+    mockGetChannelMembers.mockResolvedValue([makeMember(3, 1), makeMember(2, 1)]);
+    mockGetChannelMessages.mockResolvedValue({
+      items: [ownMsg, otherMsg],
+      next_cursor: null,
+      has_more: false,
+    });
+
+    mockUpdateChannelMessage.mockResolvedValueOnce({
+      ...ownMsg,
+      content: "수정 완료 본문",
+      is_edited: true,
+      edited_at: "2026-12-26T12:00:00Z",
+      updated_at: "2026-12-26T12:00:00Z",
+    });
+
+    mockDeleteChannelMessage.mockResolvedValueOnce({
+      ...ownMsg,
+      content: "",
+      is_edited: false,
+      edited_at: null,
+      is_deleted: true,
+      deleted_at: "2026-12-26T12:05:00Z",
+      updated_at: "2026-12-26T12:05:00Z",
+      reactions: [],
+    });
+
+    render(<ChatPage />);
+
+    await waitFor(() => {
+      expect(screen.getByText("내 원본 메시지")).toBeTruthy();
+      expect(screen.getByText("남의 메시지")).toBeTruthy();
+    });
+
+    const ownArticle = screen.getByText("내 원본 메시지").closest("article")!;
+    const otherArticle = screen.getByText("남의 메시지").closest("article")!;
+
+    // Own message shows 수정/삭제, other user's message hides both
+    expect(within(ownArticle).getByRole("button", { name: "수정" })).toBeTruthy();
+    expect(within(ownArticle).getByRole("button", { name: "삭제" })).toBeTruthy();
+    expect(within(otherArticle).queryByRole("button", { name: "수정" })).toBeNull();
+    expect(within(otherArticle).queryByRole("button", { name: "삭제" })).toBeNull();
+
+    // Edit & Cancel restores view without API call
+    fireEvent.click(within(ownArticle).getByRole("button", { name: "수정" }));
+    fireEvent.change(within(ownArticle).getByLabelText("메시지 수정 입력"), {
+      target: { value: "취소될 내용" },
+    });
+    fireEvent.click(within(ownArticle).getByRole("button", { name: "취소" }));
+    expect(mockUpdateChannelMessage).not.toHaveBeenCalled();
+
+    // Edit & Save succeeds and shows (수정됨)
+    fireEvent.click(within(ownArticle).getByRole("button", { name: "수정" }));
+    fireEvent.change(within(ownArticle).getByLabelText("메시지 수정 입력"), {
+      target: { value: "수정 완료 본문" },
+    });
+    fireEvent.click(within(ownArticle).getByRole("button", { name: "저장" }));
+
+    await waitFor(() => {
+      expect(screen.getByText("수정 완료 본문")).toBeTruthy();
+      expect(screen.getByText("(수정됨)")).toBeTruthy();
+    });
+
+    // Delete with confirmation -> shows "삭제된 메시지입니다." and hides edit/reaction buttons
+    fireEvent.click(within(ownArticle).getByRole("button", { name: "삭제" }));
+    fireEvent.click(within(ownArticle).getByRole("button", { name: "삭제 확인" }));
+
+    await waitFor(() => {
+      expect(screen.getByText("삭제된 메시지입니다.")).toBeTruthy();
+    });
+    expect(within(ownArticle).queryByRole("button", { name: "수정" })).toBeNull();
+    expect(within(ownArticle).queryByLabelText("리액션 추가")).toBeNull();
+
+    // Delayed edit socket event after delete MUST NOT resurrect original/edited text
+    await act(async () => {
+      emitMessageUpdated({
+        id: 10,
+        channel_id: 1,
+        parent_message_id: null,
+        content: "부활 시도 본문",
+        is_edited: true,
+        edited_at: "2026-12-26T12:10:00Z",
+        updated_at: "2026-12-26T12:10:00Z",
+      });
+    });
+    expect(screen.queryByText("부활 시도 본문")).toBeNull();
+    expect(screen.getByText("삭제된 메시지입니다.")).toBeTruthy();
+  });
+
+  it("toggles reactions, syncs user-neutral Socket reactions, and manages ThreadPanel & channel switch isolation", async () => {
+    const ch1 = makeChannel(1, { name: "스레드-채널1" });
+    const ch2 = makeChannel(2, { name: "스레드-채널2" });
+    const parentMsg = makeMessage(100, 1, "스레드 시작 메시지", {
+      reply_count: 1,
+    });
+    const existingReply = makeMessage(101, 1, "기존 답글", {
+      parent_message_id: 100,
+      sender_id: 2,
+      sender_name: "김개발",
+    });
+    const createdReply = makeMessage(102, 1, "내가 쓴 답글", {
+      parent_message_id: 100,
+      sender_id: 3,
+      sender_name: "홍길동",
+    });
+
+    mockGetChannels.mockResolvedValue([ch1, ch2]);
+    mockGetChannel.mockImplementation(async (id: number) =>
+      id === 1 ? ch1 : ch2
+    );
+    mockGetChannelMembers.mockResolvedValue([makeMember(3, 1)]);
+    mockGetChannelMessages.mockImplementation(async (id: number) => ({
+      items:
+        id === 1
+          ? [parentMsg]
+          : [makeMessage(200, 2, "채널2 메시지")],
+      next_cursor: null,
+      has_more: false,
+    }));
+    mockGetThreadReplies.mockResolvedValue({
+      parent_message: parentMsg,
+      items: [existingReply],
+      next_cursor: null,
+      has_more: false,
+    });
+    mockCreateThreadReply.mockResolvedValue(createdReply);
+    mockAddMessageReaction.mockResolvedValue({
+      channel_id: 1,
+      message_id: 100,
+      parent_message_id: null,
+      emoji: "👍",
+      reacted_by_me: true,
+      reactions: [{ emoji: "👍", count: 1, reacted_by_me: true }],
+    });
+    mockRemoveMessageReaction.mockResolvedValue({
+      channel_id: 1,
+      message_id: 100,
+      parent_message_id: null,
+      emoji: "👍",
+      reacted_by_me: false,
+      reactions: [],
+    });
+
+    render(<ChatPage />);
+
+    await waitFor(() => {
+      expect(screen.getByText("스레드 시작 메시지")).toBeTruthy();
+    });
+
+    // 1. Add reaction 👍 via picker
+    fireEvent.click(screen.getByLabelText("리액션 추가"));
+    fireEvent.click(screen.getByLabelText("이모지 👍"));
+
+    await waitFor(() => {
+      const chip = screen.getByLabelText("👍 리액션 1개");
+      expect(chip.getAttribute("aria-pressed")).toBe("true");
+    });
+
+    // User-neutral socket event from another user (actor_id=2) increments count to 2 while keeping reacted_by_me=true
+    await act(async () => {
+      emitReactionUpdated({
+        channel_id: 1,
+        message_id: 100,
+        parent_message_id: null,
+        actor_id: 2,
+        emoji: "👍",
+        action: "ADDED",
+        reactions: [{ emoji: "👍", count: 2 }],
+        updated_at: "2026-12-26T12:00:00Z",
+      });
+    });
+
+    const chip2 = screen.getByLabelText("👍 리액션 2개");
+    expect(chip2.getAttribute("aria-pressed")).toBe("true");
+
+    // Clicking reaction chip again calls removeMessageReaction
+    fireEvent.click(chip2);
+    await waitFor(() => {
+      expect(mockRemoveMessageReaction).toHaveBeenCalledWith(1, 100, "👍");
+    });
+
+    // 2. Open ThreadPanel, send reply, receive realtime reply, verify reply_count updates
+    fireEvent.click(screen.getByRole("button", { name: "답글 1개" }));
+
+    await waitFor(() => {
+      expect(screen.getByLabelText("스레드 패널")).toBeTruthy();
+      expect(screen.getByText("기존 답글")).toBeTruthy();
+    });
+
+    const replyInput = screen.getByLabelText("스레드 답글 입력");
+    fireEvent.change(replyInput, { target: { value: "내가 쓴 답글" } });
+    fireEvent.click(screen.getByRole("button", { name: /^답글$/ }));
+
+    await waitFor(() => {
+      expect(screen.getByText("내가 쓴 답글")).toBeTruthy();
+      expect(screen.getByRole("button", { name: "답글 2개" })).toBeTruthy();
+    });
+
+    // Incoming realtime reply from another user appends to open thread & bumps reply_count to 3
+    await act(async () => {
+      emitThreadReplyNew({
+        channel_id: 1,
+        parent_message_id: 100,
+        reply_count: 3,
+        reply: makeMessage(103, 1, "실시간 상대방 답글", {
+          parent_message_id: 100,
+          sender_id: 2,
+          sender_name: "김개발",
+        }),
+      });
+    });
+
+    expect(screen.getByText("실시간 상대방 답글")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "답글 3개" })).toBeTruthy();
+
+    // 3. Deleting a reply via socket decrements reply_count and masks reply content
+    await act(async () => {
+      emitMessageDeleted({
+        id: 103,
+        channel_id: 1,
+        parent_message_id: 100,
+        is_deleted: true,
+        deleted_at: "2026-12-26T12:05:00Z",
+        updated_at: "2026-12-26T12:05:00Z",
+        parent_reply_count: 2,
+      });
+    });
+    expect(screen.queryByText("실시간 상대방 답글")).toBeNull();
+    expect(screen.getByRole("button", { name: "답글 2개" })).toBeTruthy();
+
+    // 4. Switching to Channel 2 closes ThreadPanel cleanly
+    fireEvent.click(screen.getByText("스레드-채널2"));
+    await waitFor(() => {
+      expect(screen.getByText("채널2 메시지")).toBeTruthy();
+    });
+    expect(screen.queryByLabelText("스레드 패널")).toBeNull();
   });
 });

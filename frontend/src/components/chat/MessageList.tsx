@@ -12,6 +12,7 @@ const NEAR_BOTTOM_THRESHOLD_PX = 80;
 type MessageListProps = {
   messages: ChatMessage[];
   currentUserId: number;
+  isReadOnly?: boolean;
   isLoading: boolean;
   isLoadingOlder: boolean;
   hasMore: boolean;
@@ -21,11 +22,20 @@ type MessageListProps = {
   onLoadOlder: () => Promise<void>;
   onNearBottomChange?: (isNearBottom: boolean) => void;
   onJumpToLatest?: () => void;
+  onEditMessage?: (messageId: number, content: string) => Promise<void>;
+  onDeleteMessage?: (messageId: number) => Promise<void>;
+  onToggleReaction?: (
+    messageId: number,
+    emoji: string,
+    currentlyReacted: boolean
+  ) => Promise<void>;
+  onOpenThread?: (message: ChatMessage) => void;
 };
 
 export default function MessageList({
   messages,
   currentUserId,
+  isReadOnly = false,
   isLoading,
   isLoadingOlder,
   hasMore,
@@ -35,6 +45,10 @@ export default function MessageList({
   onLoadOlder,
   onNearBottomChange,
   onJumpToLatest,
+  onEditMessage,
+  onDeleteMessage,
+  onToggleReaction,
+  onOpenThread,
 }: MessageListProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const prependScrollAnchorRef = useRef<{
@@ -156,6 +170,11 @@ export default function MessageList({
                   <MessageItem
                     message={message}
                     isOwn={message.sender_id === currentUserId}
+                    isReadOnly={isReadOnly}
+                    onEdit={onEditMessage}
+                    onDelete={onDeleteMessage}
+                    onToggleReaction={onToggleReaction}
+                    onOpenThread={onOpenThread}
                   />
                 </Fragment>
               );
