@@ -1,8 +1,15 @@
 from dataclasses import dataclass
 import threading
+import time
 from typing import Literal, Protocol
 
+from app.core.config import settings
+
 PresenceStatus = Literal["ONLINE", "OFFLINE"]
+
+
+class PresenceStoreUnavailableError(RuntimeError):
+    """Redis 등 분산 Presence 저장소에 연결할 수 없을 때 발생한다."""
 
 
 @dataclass(frozen=True)
@@ -13,22 +20,55 @@ class SessionTransition:
     current_status: PresenceStatus
     changed: bool
     session_count: int
+    revision: int = 0
+    timestamp_ms: int | None = None
+
+
+@dataclass(frozen=True)
+class ExpiredTransition:
+    user_id: int
+    revision: int
+    timestamp_ms: int
 
 
 class PresenceStore(Protocol):
     """
-    Day 27 Redis 분산 Presence 전환을 고려한 저장소 추상화 Protocol.
-    Socket.IO 핸들러 및 PresenceService는 구체적인 자료구조(In-Memory / Redis)에
-    직접 의존하지 않고 이 Protocol을 통해서만 세션을 관리한다.
+    단일 프로세스(InMemoryPresenceStore) 및 분산 환경(RedisPresenceStore) 간
+    구현체 교체가 가능한 Presence 저장소 Protocol.
     """
 
-    def add_session(self, user_id: int, sid: str) -> SessionTransition:
+    def add_session(
+        self,
+        user_id: int,
+        sid: str,
+        instance_id: str | None = None,
+    ) -> SessionTransition:
         ...
 
-    def remove_session(self, user_id: int, sid: str) -> SessionTransition:
+    def remove_session(
+        self,
+        user_id: int,
+        sid: str,
+        instance_id: str | None = None,
+    ) -> SessionTransition:
         ...
 
-    def remove_sid(self, sid: str) -> SessionTransition | None:
+    def remove_sid(
+        self,
+        sid: str,
+        instance_id: str | None = None,
+    ) -> SessionTransition | None:
+        ...
+
+    def renew_session(
+        self,
+        sid: str,
+        user_id: int,
+        instance_id: str,
+    ) -> SessionTransition | None:
+        ...
+
+    def sweep_expired(self, batch_limit: int = 200) -> list[ExpiredTransition]:
         ...
 
     def get_user_status(self, user_id: int) -> PresenceStatus:
@@ -37,10 +77,16 @@ class PresenceStore(Protocol):
     def get_online_user_ids(self) -> set[int]:
         ...
 
+    def get_user_revision(self, user_id: int) -> int:
+        ...
+
     def get_session_count(self, user_id: int) -> int:
         ...
 
     def get_user_sessions(self, user_id: int) -> set[str]:
+        ...
+
+    def ping(self) -> bool:
         ...
 
     def reset(self) -> None:
@@ -49,19 +95,30 @@ class PresenceStore(Protocol):
 
 class InMemoryPresenceStore:
     """
-    단일 프로세스 환경용 원자적 In-Memory PresenceStore 구현체.
+    단일 프로세스 개발/테스트 모드용 원자적 In-Memory PresenceStore 구현체.
     threading.RLock으로 동시 connect / disconnect / 조회 간 상태 전이를 직렬화한다.
-    프로세스 재시작 시 빈 상태로 초기화되므로 오래된 ONLINE 상태가 영구 잔존하지 않는다.
     """
 
     def __init__(self) -> None:
         self._lock = threading.RLock()
         self._user_sessions: dict[int, set[str]] = {}
         self._sid_to_user: dict[str, int] = {}
+        self._revisions: dict[int, int] = {}
 
-    def add_session(self, user_id: int, sid: str) -> SessionTransition:
+    def _next_revision(self, user_id: int) -> int:
+        rev = self._revisions.get(user_id, 0) + 1
+        self._revisions[user_id] = rev
+        return rev
+
+    def add_session(
+        self,
+        user_id: int,
+        sid: str,
+        instance_id: str | None = None,
+    ) -> SessionTransition:
+        del instance_id
         with self._lock:
-            # 혹시 동일 SID가 다른 사용자에 잔존해 있었다면 안전하게 정리
+            now_ms = int(time.time() * 1000)
             existing_owner = self._sid_to_user.get(sid)
             if existing_owner is not None and existing_owner != user_id:
                 prev_set = self._user_sessions.get(existing_owner)
@@ -87,17 +144,32 @@ class InMemoryPresenceStore:
             current_status: PresenceStatus = (
                 "ONLINE" if new_count > 0 else "OFFLINE"
             )
+            changed = previous_status != current_status
+            rev = (
+                self._next_revision(user_id)
+                if changed
+                else self._revisions.get(user_id, 0)
+            )
             return SessionTransition(
                 user_id=user_id,
                 sid=sid,
                 previous_status=previous_status,
                 current_status=current_status,
-                changed=previous_status != current_status,
+                changed=changed,
                 session_count=new_count,
+                revision=rev,
+                timestamp_ms=now_ms,
             )
 
-    def remove_session(self, user_id: int, sid: str) -> SessionTransition:
+    def remove_session(
+        self,
+        user_id: int,
+        sid: str,
+        instance_id: str | None = None,
+    ) -> SessionTransition:
+        del instance_id
         with self._lock:
+            now_ms = int(time.time() * 1000)
             sessions = self._user_sessions.get(user_id)
             prev_count = len(sessions) if sessions else 0
             previous_status: PresenceStatus = (
@@ -105,7 +177,6 @@ class InMemoryPresenceStore:
             )
 
             if sessions is None or sid not in sessions:
-                # 이미 제거되었거나 지연된 이전 SID의 disconnect -> 신규 세션에 영향 없음
                 return SessionTransition(
                     user_id=user_id,
                     sid=sid,
@@ -113,6 +184,8 @@ class InMemoryPresenceStore:
                     current_status=previous_status,
                     changed=False,
                     session_count=prev_count,
+                    revision=self._revisions.get(user_id, 0),
+                    timestamp_ms=now_ms,
                 )
 
             sessions.discard(sid)
@@ -128,21 +201,46 @@ class InMemoryPresenceStore:
             current_status: PresenceStatus = (
                 "ONLINE" if new_count > 0 else "OFFLINE"
             )
+            changed = previous_status != current_status
+            rev = (
+                self._next_revision(user_id)
+                if changed
+                else self._revisions.get(user_id, 0)
+            )
             return SessionTransition(
                 user_id=user_id,
                 sid=sid,
                 previous_status=previous_status,
                 current_status=current_status,
-                changed=previous_status != current_status,
+                changed=changed,
                 session_count=new_count,
+                revision=rev,
+                timestamp_ms=now_ms,
             )
 
-    def remove_sid(self, sid: str) -> SessionTransition | None:
+    def remove_sid(
+        self,
+        sid: str,
+        instance_id: str | None = None,
+    ) -> SessionTransition | None:
         with self._lock:
             owner_id = self._sid_to_user.get(sid)
             if owner_id is None:
                 return None
-            return self.remove_session(owner_id, sid)
+            return self.remove_session(owner_id, sid, instance_id=instance_id)
+
+    def renew_session(
+        self,
+        sid: str,
+        user_id: int,
+        instance_id: str,
+    ) -> SessionTransition | None:
+        del sid, user_id, instance_id
+        return None
+
+    def sweep_expired(self, batch_limit: int = 200) -> list[ExpiredTransition]:
+        del batch_limit
+        return []
 
     def get_user_status(self, user_id: int) -> PresenceStatus:
         with self._lock:
@@ -155,6 +253,10 @@ class InMemoryPresenceStore:
                 uid for uid, sids in self._user_sessions.items() if len(sids) > 0
             }
 
+    def get_user_revision(self, user_id: int) -> int:
+        with self._lock:
+            return self._revisions.get(user_id, 0)
+
     def get_session_count(self, user_id: int) -> int:
         with self._lock:
             sessions = self._user_sessions.get(user_id)
@@ -165,13 +267,32 @@ class InMemoryPresenceStore:
             sessions = self._user_sessions.get(user_id)
             return set(sessions) if sessions else set()
 
+    def ping(self) -> bool:
+        return True
+
     def reset(self) -> None:
         with self._lock:
             self._user_sessions.clear()
             self._sid_to_user.clear()
+            self._revisions.clear()
 
 
-_default_presence_store: PresenceStore = InMemoryPresenceStore()
+def _build_default_presence_store() -> PresenceStore:
+    if settings.is_redis_presence_enabled:
+        from app.core.redis_presence_store import RedisPresenceStore
+
+        return RedisPresenceStore(
+            redis_url=settings.redis_url,
+            key_prefix=settings.redis_key_prefix,
+            session_ttl_seconds=settings.presence_session_ttl_seconds,
+            instance_id=settings.resolved_instance_id,
+            connect_timeout=settings.redis_connect_timeout_seconds,
+            socket_timeout=settings.redis_socket_timeout_seconds,
+        )
+    return InMemoryPresenceStore()
+
+
+_default_presence_store: PresenceStore = _build_default_presence_store()
 
 
 def get_presence_store() -> PresenceStore:

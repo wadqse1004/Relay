@@ -7,6 +7,7 @@ import { usePresence } from "../hooks/usePresence";
 import type { SocketConnectionStatus } from "../types/chat";
 import type {
   PresenceSnapshotResponse,
+  PresenceStatusNoticeEvent,
   PresenceUpdatedEvent,
 } from "../types/presence";
 import PresenceProvider from "./PresenceProvider";
@@ -15,6 +16,7 @@ const mockGetPresenceSnapshot = vi.fn();
 const mockConnectSharedSocket = vi.fn();
 
 const presenceListeners = new Set<(ev: PresenceUpdatedEvent) => void>();
+const presenceNoticeListeners = new Set<(ev: PresenceStatusNoticeEvent) => void>();
 const reconnectListeners = new Set<() => void>();
 const statusListeners = new Set<(status: SocketConnectionStatus) => void>();
 let mockSocketStatus: SocketConnectionStatus = "connected";
@@ -48,6 +50,12 @@ vi.mock("../api/socket", () => ({
     presenceListeners.add(cb);
     return () => {
       presenceListeners.delete(cb);
+    };
+  },
+  onPresenceStatusNotice: (cb: (ev: PresenceStatusNoticeEvent) => void) => {
+    presenceNoticeListeners.add(cb);
+    return () => {
+      presenceNoticeListeners.delete(cb);
     };
   },
   onSocketReconnect: (cb: () => void) => {
@@ -96,6 +104,7 @@ describe("PresenceProvider & PresenceIndicator", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     presenceListeners.clear();
+    presenceNoticeListeners.clear();
     reconnectListeners.clear();
     statusListeners.clear();
     mockSocketStatus = "connected";
@@ -306,5 +315,66 @@ describe("PresenceProvider & PresenceIndicator", () => {
     expect(reconnectListeners.size).toBe(1);
     unmount();
     expect(presenceListeners.size).toBe(0);
+  });
+
+  it("switches to UNKNOWN during Redis outage even while Socket stays connected, recovers on resync, and defends revision order", async () => {
+    mockSocketStatus = "connected";
+    mockGetPresenceSnapshot
+      .mockResolvedValueOnce({
+        items: [{ user_id: 2, status: "ONLINE", last_seen_at: null, revision: 5 }],
+        server_time: "2026-12-27T01:00:00Z",
+      })
+      .mockResolvedValueOnce({
+        items: [
+          {
+            user_id: 2,
+            status: "OFFLINE",
+            last_seen_at: "2026-12-27T01:05:00Z",
+            revision: 1,
+          },
+        ],
+        server_time: "2026-12-27T01:06:00Z",
+      });
+
+    render(
+      <PresenceProvider>
+        <Probe userId={2} />
+      </PresenceProvider>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId("status").textContent).toBe("ONLINE");
+    });
+
+    // Delayed lower-revision OFFLINE event from same/older timestamp is ignored
+    await act(async () => {
+      presenceListeners.forEach((cb) =>
+        cb({
+          user_id: 2,
+          status: "OFFLINE",
+          last_seen_at: "2026-12-27T00:59:00Z",
+          updated_at: "2026-12-27T00:59:00Z",
+          revision: 4,
+        })
+      );
+    });
+    expect(screen.getByTestId("status").textContent).toBe("ONLINE");
+
+    // Redis outage notice arrives while Socket is STILL connected -> MUST show UNKNOWN!
+    await act(async () => {
+      presenceNoticeListeners.forEach((cb) => cb({ available: false }));
+    });
+    expect(screen.getByTestId("status").textContent).toBe("UNKNOWN");
+    expect(screen.getByTestId("available").textContent).toBe("false");
+
+    // Redis recovers -> resyncs authoritative Snapshot cleanly (even after Redis rev reset!)
+    await act(async () => {
+      presenceNoticeListeners.forEach((cb) => cb({ available: true }));
+    });
+    await waitFor(() => {
+      expect(mockGetPresenceSnapshot).toHaveBeenCalledTimes(2);
+      expect(screen.getByTestId("status").textContent).toBe("OFFLINE");
+      expect(screen.getByTestId("available").textContent).toBe("true");
+    });
   });
 });

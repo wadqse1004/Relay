@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from sqlalchemy import select, update
+from sqlalchemy import or_, select, update
 from sqlalchemy.orm import Session
 
 from app.models.user import User
@@ -43,12 +43,19 @@ def update_user_last_seen(
     last_seen_at_utc: datetime,
 ) -> bool:
     """
-    마지막 유효 세션 종료 시각(UTC)을 갱신한다.
+    다중 인스턴스의 지연된 UPDATE로 Last Seen이 역행하지 않도록
+    조건부 단조 증가 UPDATE를 수행한다.
     Repository에서는 commit하지 않으며 Service가 트랜잭션을 관리한다.
     """
     stmt = (
         update(User)
-        .where(User.id == user_id)
+        .where(
+            User.id == user_id,
+            or_(
+                User.last_seen_at.is_(None),
+                User.last_seen_at < last_seen_at_utc,
+            ),
+        )
         .values(last_seen_at=last_seen_at_utc)
     )
     result = db.execute(stmt)

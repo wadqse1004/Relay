@@ -15,6 +15,7 @@ pydantic-settings==2.15.0
 pydantic_core==2.46.5
 python-dotenv==1.2.3
 python-socketio==5.20.0
+redis==5.3.1
 SQLAlchemy==2.0.54
 starlette==1.6.0
 typing-inspection==0.4.4

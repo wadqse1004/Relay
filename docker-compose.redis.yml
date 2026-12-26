@@ -1,0 +1,18 @@
+# Relay Day 27 — Development Redis Container Only
+# (Full-stack Docker Compose / Nginx deployment is reserved for Day 29)
+
+services:
+  relay-redis:
+    image: redis:7.4.2-alpine
+    container_name: Relay-Redis
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:6379:6379"
+    # Presence and Socket.IO Pub/Sub state are strictly volatile;
+    # PostgreSQL remains the Source of Truth for business data and last_seen_at.
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5

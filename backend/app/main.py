@@ -1,10 +1,17 @@
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 import socketio
 
 from app.core.config import settings
 from app.core.database import check_database_connection
-from app.core.socketio_server import sio
+from app.core.presence_store import get_presence_store
+from app.core.socketio_server import (
+    sio,
+    start_presence_background_tasks,
+    stop_presence_background_tasks,
+)
 from app.routers.department_router import router as department_router
 from app.routers.user_router import router as user_router
 from app.routers.auth_router import router as auth_router
@@ -20,9 +27,20 @@ from app.routers.message_router import router as message_router
 from app.routers.presence_router import router as presence_router
 import app.models
 
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    await start_presence_background_tasks()
+    try:
+        yield
+    finally:
+        await stop_presence_background_tasks()
+
+
 fastapi_app = FastAPI(
     title="Relay API",
     version="0.1.0",
+    lifespan=lifespan,
 )
 
 
@@ -58,10 +76,17 @@ def root():
 @fastapi_app.get("/health")
 def health():
     db_connected = check_database_connection()
+    redis_status = (
+        "connected" if get_presence_store().ping() else "disconnected"
+    ) if settings.is_redis_presence_enabled else "disabled"
 
     return {
         "status": "ok" if db_connected else "error",
         "database": "connected" if db_connected else "disconnected",
+        "presence_backend": settings.presence_store_backend,
+        "socketio_backend": settings.socketio_manager_backend,
+        "redis": redis_status,
+        "instance_id": settings.resolved_instance_id,
     }
 
 

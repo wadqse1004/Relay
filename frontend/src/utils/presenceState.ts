@@ -30,7 +30,12 @@ export function mergePresenceSnapshot(
     const existing = current[item.user_id];
     const lastSocketMs = socketEventTimestamps.get(item.user_id) ?? 0;
 
-    if (existing && lastSocketMs > 0 && snapshotMs > 0 && lastSocketMs > snapshotMs) {
+    if (
+      existing &&
+      lastSocketMs > 0 &&
+      snapshotMs > 0 &&
+      lastSocketMs > snapshotMs
+    ) {
       next[item.user_id] = existing;
       continue;
     }
@@ -40,6 +45,7 @@ export function mergePresenceSnapshot(
       status: item.status,
       last_seen_at: item.status === "ONLINE" ? null : item.last_seen_at,
       updated_at: snapshot.server_time,
+      revision: item.revision ?? existing?.revision ?? null,
     };
   }
 
@@ -60,7 +66,8 @@ export function mergePresenceSnapshot(
 /**
  * 실시간 presence:updated 이벤트를 적용한다.
  * - 중복 동일 상태 무시
- * - 이전 시각의 지연/역순 이벤트에 의한 상태 역행 방지
+ * - 분산 환경의 revision 및 updated_at 기반으로 지연/역순 이벤트에 의한 상태 역행 방지
+ *   (단, Redis 재시작으로 revision이 초기화된 경우 더 최신 updated_at 이벤트는 수용)
  */
 export function applyPresenceUpdatedEvent(
   current: Record<number, UserPresence>,
@@ -71,20 +78,43 @@ export function applyPresenceUpdatedEvent(
     parseIsoMs(event.updated_at) ||
     parseIsoMs(event.last_seen_at) ||
     Date.now();
-  const prevEventMs = socketEventTimestamps.get(event.user_id) ?? 0;
+  const existing = current[event.user_id];
+  const prevEventMs = Math.max(
+    socketEventTimestamps.get(event.user_id) ?? 0,
+    parseIsoMs(existing?.updated_at)
+  );
 
-  if (prevEventMs > 0 && eventMs < prevEventMs) {
+  // 동일/이전 시각의 낮은 revision 이벤트는 지연 도착 이벤트로 간주하여 무시
+  if (
+    existing?.revision != null &&
+    event.revision != null &&
+    event.revision < existing.revision &&
+    eventMs <= prevEventMs
+  ) {
     return current;
   }
 
-  const existing = current[event.user_id];
+  // revision 정보가 없거나 동일/낮은 경우 이전 시각 이벤트 무시
+  if (
+    prevEventMs > 0 &&
+    eventMs < prevEventMs &&
+    !(
+      existing?.revision != null &&
+      event.revision != null &&
+      event.revision > existing.revision
+    )
+  ) {
+    return current;
+  }
+
   const normalizedLastSeen =
     event.status === "ONLINE" ? null : event.last_seen_at;
 
   if (
     existing &&
     existing.status === event.status &&
-    existing.last_seen_at === normalizedLastSeen
+    existing.last_seen_at === normalizedLastSeen &&
+    (event.revision == null || existing.revision === event.revision)
   ) {
     if (eventMs > prevEventMs) {
       socketEventTimestamps.set(event.user_id, eventMs);
@@ -92,7 +122,7 @@ export function applyPresenceUpdatedEvent(
     return current;
   }
 
-  socketEventTimestamps.set(event.user_id, eventMs);
+  socketEventTimestamps.set(event.user_id, Math.max(eventMs, prevEventMs));
 
   return {
     ...current,
@@ -101,6 +131,7 @@ export function applyPresenceUpdatedEvent(
       status: event.status,
       last_seen_at: normalizedLastSeen,
       updated_at: event.updated_at ?? event.last_seen_at ?? null,
+      revision: event.revision ?? existing?.revision ?? null,
     },
   };
 }

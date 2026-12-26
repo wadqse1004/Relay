@@ -406,13 +406,25 @@
 - [x] `PresenceIndicator` 컴포넌트 구현 및 `Header`·`ChannelMemberPanel`(OFFLINE Last Seen 표시)·`MessageItem` 적용 (Light/Dark Mode 및 접근성 `aria-label` 지원)
 - [x] Backend Presence 테스트(`backend/tests/test_presence.py`, 47/47), Frontend 단위 테스트(`PresenceContext.test.tsx`, 38/38), 3-브라우저 Presence E2E(`tests/e2e/test_presence_e2e.py`) 및 기존 4종 E2E 회귀 검증 완료
 
+## Day 27 — Redis & Distributed Presence
+
+- [x] Docker 기반 개발용 Redis 컨테이너 구성 ([docker-compose.redis.yml](file:///Users/parksj/Documents/Relay/docker-compose.redis.yml): `Relay-Redis`, `redis:7.4.2-alpine`, `127.0.0.1:6379` 바인딩, `--save "" --appendonly no` 휘발성 정책, `unless-stopped`, `PING` healthcheck)
+- [x] `redis==5.3.1` 추가 및 `config.py`/`.env.example` 분산 설정(`PRESENCE_STORE_BACKEND`, `SOCKETIO_MANAGER_BACKEND`, `REDIS_URL`, `REDIS_KEY_PREFIX`, `REDIS_SOCKETIO_CHANNEL`, TTL/Heartbeat/Sweep/Timeout, `INSTANCE_ID`) 반영
+- [x] `RedisPresenceStore` 구현 (`backend/app/core/redis_presence_store.py`): 기존 `PresenceStore` Protocol 구현, Redis 서버 `TIME` + 단조 `revision` 기반 6종 Lua Script로 다중 인스턴스 원자적 `ONLINE`/`OFFLINE` 전이·TTL 갱신·고아 세션 정리·자체 치유 조회(`KEYS *`/`FLUSHDB` 미사용)
+- [x] `users.last_seen_at` 조건부 단조 증가 `UPDATE` (`last_seen_at IS NULL OR last_seen_at < :ts`) 및 DB 실패 재시도 적용
+- [x] `RelayAsyncRedisManager(socketio.AsyncRedisManager)` 구현: 멀티 인스턴스 전 이벤트(`notification:new`, `chat:*`, `presence:updated`) Pub/Sub 연동, `relay_evict_user_channel` 원격 강퇴 브로드캐스트, 수신 측 노드 `_handle_emit` 직전 PostgreSQL 기반 로컬 Room 최종 권한 재검증으로 원격 강퇴 경쟁 조건 유출 차단
+- [x] FastAPI `lifespan` 기반 Heartbeat TTL 갱신(로컬 유효 SID 전용, JWT 만료/비활성 세션 정리, DB 미갱신) 및 주기적 고아 세션 Sweeper 구현 (`SIGKILL`/OOM 종료 복구)
+- [x] Redis 장애/복구 정책 구현: Redis 모드에서 InMemory 자동 전환(split-brain) 금지, Presence `503` 및 `presence:status {available: false}`로 Frontend `UNKNOWN` 처리, PostgreSQL 업무 REST 보존, Redis 복구 시 유효 로컬 세션 재등록 및 Snapshot 재동기화
+- [x] Frontend `PresenceProvider`/`presenceState.ts` 분산 `revision` 역순 방어 및 Socket 유지 중 Redis 장애 `UNKNOWN`/복구 재동기화 반영
+- [x] 실제 Redis + 독립 2개 Backend 프로세스 테스트(`test_redis_presence.py`, `test_distributed_socketio.py`, 총 Backend 57/57), Frontend(39/39), 2-Backend + 2-Chrome 멀티 인스턴스 E2E(`test_distributed_e2e.py`) 및 기존 5종 E2E 전체 회귀 검증 완료
+
 ## Backlog (Post-MVP)
 
-- [ ] Day 27: Redis 기반 분산 Presence (`RedisPresenceStore` 교체, Socket.IO Redis Adapter, 멀티 인스턴스 세션 TTL/heartbeat 동기화 및 서버 비정상 종료 복구)
+- [ ] Day 28: 성능·보안·통합 안정화 및 운영 준비 점검
+- [ ] Day 29: 전체 서비스 Docker Compose + Nginx Load Balancer (WebSocket Upgrade, Sticky Session) 운영 배포 구성
 - [ ] DIRECT / DM 채널, 파일 첨부, 메시지 전문 검색, 관리자 강제 메시지 삭제, 스레드 전용 읽음 포인터/알림 구독, 채팅 멘션 알림
-- [ ] `/users` 임직원 관리 CRUD
-- [ ] `/departments` 부서 관리 CRUD
-- [ ] Refresh Token Rotation / Mention 영속 테이블 / 메시지 수정 원문 감사 이력 검토
+- [ ] `/users` 임직원 관리 CRUD / `/departments` 부서 관리 CRUD
+- [ ] Refresh Token Rotation / Mention 영속 테이블 / 메시지 수정 원문 감사 이력 / Redis Cluster·Sentinel 검토
 
 
 

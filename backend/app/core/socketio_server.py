@@ -9,6 +9,10 @@ from socketio.exceptions import ConnectionRefusedError
 from app.core.auth import AuthError, authenticate_access_token
 from app.core.config import settings
 from app.core.database import SessionLocal
+from app.core.presence_store import (
+    PresenceStoreUnavailableError,
+    get_presence_store,
+)
 from app.repositories import channel_repository, user_repository
 from app.services import presence_service
 
@@ -34,14 +38,13 @@ CHAT_UNREAD_SYNC_EVENT = "chat:unread:sync"
 CHAT_CHANNEL_REMOVED_EVENT = "chat:channel:removed"
 CHAT_READ_UPDATED_EVENT = "chat:read:updated"
 PRESENCE_UPDATED_EVENT = "presence:updated"
+PRESENCE_STATUS_EVENT = "presence:status"
 PRESENCE_ROOM = "presence:authenticated"
 
-sio = socketio.AsyncServer(
-    async_mode="asgi",
-    cors_allowed_origins=settings.cors_origin_list,
-    ping_interval=settings.socketio_ping_interval,
-    ping_timeout=settings.socketio_ping_timeout,
-)
+# 현재 백엔드 프로세스가 직접 보유 중인 로컬 Socket 세션(sid -> (user_id, token_exp))
+# Heartbeat TTL 갱신 및 Redis 장애 복구 후 로컬 세션 재등록에 사용한다.
+_local_sessions: dict[str, tuple[int, float]] = {}
+_background_tasks: list[asyncio.Task] = []
 
 
 def get_user_room(user_id: int) -> str:
@@ -50,6 +53,173 @@ def get_user_room(user_id: int) -> str:
 
 def get_channel_room(channel_id: int) -> str:
     return f"channel:{channel_id}"
+
+
+def _parse_positive_int(raw_value: object) -> int | None:
+    if isinstance(raw_value, bool):
+        return None
+    if isinstance(raw_value, int):
+        return raw_value if raw_value > 0 else None
+    if isinstance(raw_value, str) and raw_value.strip().isdigit():
+        parsed = int(raw_value.strip())
+        return parsed if parsed > 0 else None
+    return None
+
+
+def _parse_prefixed_room_id(room: object, prefix: str) -> int | None:
+    if not isinstance(room, str) or not room.startswith(prefix):
+        return None
+    return _parse_positive_int(room[len(prefix) :])
+
+
+class RelayAsyncRedisManager(socketio.AsyncRedisManager):
+    """
+    python-socketio AsyncRedisManager 확장:
+    1. _publish에 타임아웃을 적용하여 Redis 응답 지연/장애 시 FastAPI 요청 블로킹을 방지한다.
+    2. 원격 인스턴스에서 전달된 _handle_emit 직전에 각 노드가 자신의 로컬 Socket 세션에 대해
+       PostgreSQL 활성 멤버십·활성 사용자·JWT 만료 여부를 최종 검증하여
+       강퇴·탈퇴·만료 세션으로의 이벤트 유출을 원천 차단한다.
+    3. relay_evict_user_channel 제어 메시지를 통해 원격 인스턴스의 대상 사용자 모든 탭을
+       즉시 channel:{channel_id} Room에서 퇴출한다.
+    """
+
+    def __init__(self, url: str, channel: str, connect_timeout: float, publish_timeout: float):
+        super().__init__(
+            url=url,
+            channel=channel,
+            redis_options={
+                "socket_connect_timeout": connect_timeout,
+                "socket_keepalive": True,
+            },
+        )
+        self._publish_timeout = publish_timeout
+
+    async def _publish(self, data):
+        try:
+            return await asyncio.wait_for(
+                super()._publish(data),
+                timeout=self._publish_timeout,
+            )
+        except Exception as exc:
+            logger.warning(
+                "redis socketio publish failed channel=%s error=%s",
+                self.channel,
+                repr(exc),
+            )
+            self.connected = False
+            return None
+
+    async def publish_evict_user_channel(
+        self,
+        channel_id: int,
+        user_id: int,
+    ) -> None:
+        await self._publish(
+            {
+                "method": "relay_evict_user_channel",
+                "host_id": self.host_id,
+                "channel_id": channel_id,
+                "user_id": user_id,
+            }
+        )
+
+    async def _handle_emit(self, message):
+        room = message.get("room")
+        try:
+            await _guard_local_room_before_delivery(room)
+        except Exception as exc:
+            logger.warning(
+                "local room guard failed before remote emit room=%s error=%s",
+                room,
+                repr(exc),
+            )
+        await super()._handle_emit(message)
+
+    async def _thread(self):
+        while True:
+            try:
+                async for message in self._listen():
+                    data = None
+                    if isinstance(message, dict):
+                        data = message
+                    else:
+                        try:
+                            data = self.json.loads(message)
+                        except Exception:
+                            pass
+                    if data and "method" in data:
+                        try:
+                            if data["method"] == "callback":
+                                await self._handle_callback(data)
+                            elif data.get("host_id") != self.host_id:
+                                method = data["method"]
+                                if method == "emit":
+                                    await self._handle_emit(data)
+                                elif method == "disconnect":
+                                    await self._handle_disconnect(data)
+                                elif method == "enter_room":
+                                    await self._handle_enter_room(data)
+                                elif method == "leave_room":
+                                    await self._handle_leave_room(data)
+                                elif method == "close_room":
+                                    await self._handle_close_room(data)
+                                elif method == "relay_evict_user_channel":
+                                    cid = _parse_positive_int(
+                                        data.get("channel_id")
+                                    )
+                                    uid = _parse_positive_int(
+                                        data.get("user_id")
+                                    )
+                                    if cid is not None and uid is not None:
+                                        await _evict_local_user_from_channel(
+                                            cid, uid
+                                        )
+                        except asyncio.CancelledError:
+                            raise
+                        except Exception:
+                            self.server.logger.exception(
+                                "Handler error in pubsub listening thread"
+                            )
+                self.server.logger.error("pubsub listen() exited unexpectedly")
+                break
+            except asyncio.CancelledError:
+                break
+            except Exception:
+                self.server.logger.exception(
+                    "Unexpected Error in pubsub listening thread"
+                )
+
+
+def _create_socketio_server() -> socketio.AsyncServer:
+    client_manager = None
+    if settings.is_redis_socketio_enabled:
+        client_manager = RelayAsyncRedisManager(
+            url=settings.redis_url,
+            channel=settings.redis_socketio_channel,
+            connect_timeout=settings.redis_connect_timeout_seconds,
+            publish_timeout=settings.redis_socket_timeout_seconds,
+        )
+        logger.info(
+            "socketio manager initialized backend=redis channel=%s instance_id=%s",
+            settings.redis_socketio_channel,
+            settings.resolved_instance_id,
+        )
+    else:
+        logger.info(
+            "socketio manager initialized backend=inmemory instance_id=%s",
+            settings.resolved_instance_id,
+        )
+
+    return socketio.AsyncServer(
+        async_mode="asgi",
+        client_manager=client_manager,
+        cors_allowed_origins=settings.cors_origin_list,
+        ping_interval=settings.socketio_ping_interval,
+        ping_timeout=settings.socketio_ping_timeout,
+    )
+
+
+sio = _create_socketio_server()
 
 
 def _strip_bearer_prefix(raw_token: str) -> str:
@@ -82,17 +252,6 @@ def _extract_access_token(auth: object, environ: dict) -> str | None:
     return None
 
 
-def _parse_positive_int(raw_value: object) -> int | None:
-    if isinstance(raw_value, bool):
-        return None
-    if isinstance(raw_value, int):
-        return raw_value if raw_value > 0 else None
-    if isinstance(raw_value, str) and raw_value.strip().isdigit():
-        parsed = int(raw_value.strip())
-        return parsed if parsed > 0 else None
-    return None
-
-
 async def join_user_room(sid: str, user_id: int) -> str:
     room = get_user_room(user_id)
     await sio.enter_room(sid, room)
@@ -116,9 +275,10 @@ async def emit_presence_updated(
             skip_sid=skip_sid,
         )
         logger.info(
-            "presence emit user_id=%s status=%s",
+            "presence emit user_id=%s status=%s rev=%s",
             payload.get("user_id"),
             payload.get("status"),
+            payload.get("revision"),
         )
     except Exception as exc:
         logger.warning(
@@ -129,17 +289,46 @@ async def emit_presence_updated(
         )
 
 
+async def emit_presence_status_notice(available: bool) -> None:
+    """
+    Redis 장애 감지 또는 복구 시 현재 연결된 로컬 클라이언트에
+    Presence 가용 상태(available=False -> UNKNOWN, available=True -> REST 재조회 트리거)를 알린다.
+    """
+    try:
+        await sio.emit(
+            PRESENCE_STATUS_EVENT,
+            {"available": available},
+            room=PRESENCE_ROOM,
+        )
+    except Exception as exc:
+        logger.warning(
+            "presence status notice failed available=%s error=%s",
+            available,
+            repr(exc),
+        )
+
+
 async def _cleanup_presence_for_sid(
     sid: str,
     user_id: int | None = None,
 ) -> None:
+    _local_sessions.pop(sid, None)
     try:
         with SessionLocal() as db:
             payload = presence_service.handle_user_disconnected(
                 db=db,
                 sid=sid,
                 user_id=user_id,
+                instance_id=settings.resolved_instance_id,
             )
+    except PresenceStoreUnavailableError as exc:
+        logger.warning(
+            "presence disconnect skipped (store unavailable) sid=%s user_id=%s error=%s",
+            sid,
+            user_id,
+            repr(exc),
+        )
+        return
     except Exception as exc:
         logger.warning(
             "presence disconnect cleanup failed sid=%s user_id=%s error=%s",
@@ -220,14 +409,33 @@ async def connect(sid: str, environ: dict, auth: object = None):
             "token_exp": exp_timestamp,
         },
     )
+    _local_sessions[sid] = (user_id, exp_timestamp)
     await join_user_room(sid, user_id)
     await sio.enter_room(sid, PRESENCE_ROOM)
-    logger.info("socket connect user_id=%s sid=%s", user_id, sid)
+    logger.info(
+        "socket connect user_id=%s sid=%s instance_id=%s",
+        user_id,
+        sid,
+        settings.resolved_instance_id,
+    )
 
     # 최초 유효 세션인 경우에만 ONLINE Presence 이벤트 발행 (중복 ONLINE 방지)
-    presence_payload = presence_service.handle_user_connected(user_id, sid)
-    if presence_payload is not None:
-        await emit_presence_updated(presence_payload, skip_sid=sid)
+    # Redis 장애 시에도 기존 업무/소켓 연결을 죽이지 않고 UNKNOWN 상태로 전환되도록 허용
+    try:
+        presence_payload = presence_service.handle_user_connected(
+            user_id,
+            sid,
+            instance_id=settings.resolved_instance_id,
+        )
+        if presence_payload is not None:
+            await emit_presence_updated(presence_payload, skip_sid=sid)
+    except PresenceStoreUnavailableError as exc:
+        logger.warning(
+            "presence connect registration unavailable user_id=%s sid=%s error=%s",
+            user_id,
+            sid,
+            repr(exc),
+        )
 
 
 @sio.event
@@ -239,6 +447,11 @@ async def disconnect(sid: str):
             user_id = _parse_positive_int(session.get("user_id"))
     except Exception:
         user_id = None
+
+    if user_id is None:
+        local_entry = _local_sessions.get(sid)
+        if local_entry is not None:
+            user_id = local_entry[0]
 
     await _cleanup_presence_for_sid(sid, user_id=user_id)
     logger.info("socket disconnect user_id=%s sid=%s", user_id, sid)
@@ -315,28 +528,55 @@ async def handle_chat_channel_leave(sid: str, data: object = None):
     return {"ok": True, "channel_id": channel_id}
 
 
-async def _disconnect_expired_room_sessions(room: str) -> None:
+async def _disconnect_expired_room_sessions(
+    room: str,
+    check_user_active: bool = False,
+) -> None:
     """
-    연결 유지 중 JWT가 만료된 세션은 실시간 이벤트를 수신하지 못하도록
-    emit 전에 만료 세션을 정리한다.
+    연결 유지 중 JWT가 만료되었거나 비활성화된 로컬 세션은 실시간 이벤트를
+    수신하지 못하도록 emit 전에 정리한다.
     """
     now = time.time()
     participants = list(sio.manager.get_participants("/", room))
+    if not participants:
+        return
 
+    user_ids_to_check: set[int] = set()
+    sessions_by_sid: dict[str, dict] = {}
     for sid, _ in participants:
         try:
             session = await sio.get_session(sid)
         except Exception:
             continue
+        if isinstance(session, dict):
+            sessions_by_sid[sid] = session
+            uid = _parse_positive_int(session.get("user_id"))
+            if uid is not None:
+                user_ids_to_check.add(uid)
 
-        if not isinstance(session, dict):
-            continue
+    inactive_uids: set[int] = set()
+    if check_user_active and user_ids_to_check:
+        with SessionLocal() as db:
+            for uid in user_ids_to_check:
+                user = user_repository.find_by_id(db, uid)
+                if user is None or not user.is_active:
+                    inactive_uids.add(uid)
 
+    for sid, session in sessions_by_sid.items():
+        uid = _parse_positive_int(session.get("user_id"))
         token_exp = session.get("token_exp")
         if isinstance(token_exp, (int, float)) and now >= token_exp:
-            uid = _parse_positive_int(session.get("user_id"))
             logger.info(
                 "socket disconnect expired session user_id=%s sid=%s room=%s",
+                uid,
+                sid,
+                room,
+            )
+            await _cleanup_presence_for_sid(sid, user_id=uid)
+            await sio.disconnect(sid)
+        elif uid is not None and uid in inactive_uids:
+            logger.info(
+                "socket disconnect inactive user user_id=%s sid=%s room=%s",
                 uid,
                 sid,
                 room,
@@ -350,12 +590,14 @@ async def _prune_unauthorized_channel_room_sessions(
     active_member_ids: set[int],
 ) -> None:
     """
-    emit 직전 channel:{channel_id} Room 참가자 전원의 토큰 만료 여부와
+    emit 직전 channel:{channel_id} Room 로컬 참가자 전원의 토큰 만료 여부와
     최신 DB 기반 활성 멤버십을 재검증하여, 강퇴·탈퇴·비활성화 직후
     leave_room과의 경쟁 조건으로 인한 메시지 유출을 원천 차단한다.
     """
     now = time.time()
     participants = list(sio.manager.get_participants("/", room))
+    if not participants:
+        return
 
     for sid, _ in participants:
         try:
@@ -392,9 +634,54 @@ async def _prune_unauthorized_channel_room_sessions(
             await sio.leave_room(sid, room)
 
 
+async def _guard_local_room_before_delivery(room: object) -> None:
+    """
+    분산 환경(Redis Pub/Sub)에서 원격 인스턴스의 이벤트를 수신한 직후,
+    이 노드의 로컬 소켓에 전달하기 직전 최종 권한을 DB 기준으로 재검증한다.
+    """
+    if not isinstance(room, str):
+        return
+
+    channel_id = _parse_prefixed_room_id(room, "channel:")
+    if channel_id is not None:
+        if not list(sio.manager.get_participants("/", room)):
+            return
+        with SessionLocal() as db:
+            active_member_ids = set(
+                channel_repository.find_active_member_user_ids(db, channel_id)
+            )
+        await _prune_unauthorized_channel_room_sessions(room, active_member_ids)
+        return
+
+    user_id = _parse_prefixed_room_id(room, "user:")
+    if user_id is not None:
+        await _disconnect_expired_room_sessions(room, check_user_active=True)
+        return
+
+    if room == PRESENCE_ROOM:
+        await _disconnect_expired_room_sessions(room, check_user_active=False)
+
+
+async def _evict_local_user_from_channel(
+    channel_id: int,
+    user_id: int,
+) -> None:
+    user_room = get_user_room(user_id)
+    channel_room = get_channel_room(channel_id)
+    participants = list(sio.manager.get_participants("/", user_room))
+    for sid, _ in participants:
+        await sio.leave_room(sid, channel_room)
+        logger.info(
+            "chat room removed on membership revocation user_id=%s channel_id=%s sid=%s",
+            user_id,
+            channel_id,
+            sid,
+        )
+
+
 async def emit_notification(recipient_id: int, payload: dict) -> None:
     room = get_user_room(recipient_id)
-    await _disconnect_expired_room_sessions(room)
+    await _disconnect_expired_room_sessions(room, check_user_active=True)
     await sio.emit(
         NOTIFICATION_NEW_EVENT,
         payload,
@@ -414,8 +701,8 @@ async def _emit_to_verified_channel_room(
     payload: dict,
 ) -> set[int]:
     """
-    최신 DB 활성 멤버 목록으로 channel:{channel_id} Room의 권한을 재검증한 뒤
-    이벤트를 전송하고 활성 멤버 ID 집합을 반환한다.
+    최신 DB 활성 멤버 목록으로 로컬 channel:{channel_id} Room 권한을 재검증한 뒤
+    이벤트를 전송한다. 분산 환경에서는 수신 측 노드도 _handle_emit에서 동일 검증을 수행한다.
     """
     with SessionLocal() as db:
         active_member_ids = set(
@@ -441,13 +728,6 @@ async def _emit_to_verified_channel_room(
 
 
 async def emit_chat_message(channel_id: int, message_payload: dict) -> None:
-    """
-    DB commit 이후 호출되는 최상위 채팅 메시지 실시간 전송:
-    1. PostgreSQL에서 최신 활성 멤버 목록 재조회 및 권한 상실 세션 즉시 제거
-    2. channel:{channel_id} Room에 chat:message:new emit
-    3. 발신자 외 활성 멤버의 user:{user_id} Room에 최소 미읽음 갱신 이벤트 emit
-       (비공개 채널명·메시지 본문 미포함)
-    """
     active_member_ids = await _emit_to_verified_channel_room(
         channel_id, CHAT_MESSAGE_NEW_EVENT, message_payload
     )
@@ -464,7 +744,7 @@ async def emit_chat_message(channel_id: int, message_payload: dict) -> None:
         if member_user_id == sender_id:
             continue
         user_room = get_user_room(member_user_id)
-        await _disconnect_expired_room_sessions(user_room)
+        await _disconnect_expired_room_sessions(user_room, check_user_active=True)
         await sio.emit(
             CHAT_UNREAD_UPDATED_EVENT,
             unread_payload,
@@ -494,7 +774,9 @@ async def emit_chat_message_deleted(
         sync_payload = {"channel_id": channel_id}
         for member_user_id in active_member_ids:
             user_room = get_user_room(member_user_id)
-            await _disconnect_expired_room_sessions(user_room)
+            await _disconnect_expired_room_sessions(
+                user_room, check_user_active=True
+            )
             await sio.emit(
                 CHAT_UNREAD_SYNC_EVENT,
                 sync_payload,
@@ -526,23 +808,18 @@ async def remove_user_from_channel_rooms(
     user_id: int,
 ) -> None:
     """
-    탈퇴 또는 강퇴 완료 후 해당 사용자의 모든 Socket 세션(멀티 탭/기기)에서
-    channel:{channel_id} Room을 제거하고 사용자 Room으로 접근 해제 이벤트를 알린다.
+    탈퇴 또는 강퇴 완료 후:
+    1. 현재 인스턴스의 대상 사용자 모든 Socket 세션에서 channel:{channel_id} Room 제거
+    2. 분산 환경(Redis Manager)인 경우 원격 인스턴스에도 즉시 Room 퇴출 제어 메시지 브로드캐스트
+    3. user:{user_id} Room으로 chat:channel:removed 이벤트 전송 (로컬 + 원격 인스턴스 전달)
     """
+    await _evict_local_user_from_channel(channel_id, user_id)
+
+    if isinstance(sio.manager, RelayAsyncRedisManager):
+        await sio.manager.publish_evict_user_channel(channel_id, user_id)
+
     user_room = get_user_room(user_id)
-    channel_room = get_channel_room(channel_id)
-
-    participants = list(sio.manager.get_participants("/", user_room))
-    for sid, _ in participants:
-        await sio.leave_room(sid, channel_room)
-        logger.info(
-            "chat room removed on membership revocation user_id=%s channel_id=%s sid=%s",
-            user_id,
-            channel_id,
-            sid,
-        )
-
-    await _disconnect_expired_room_sessions(user_room)
+    await _disconnect_expired_room_sessions(user_room, check_user_active=True)
     await sio.emit(
         CHAT_CHANNEL_REMOVED_EVENT,
         {
@@ -559,7 +836,7 @@ async def emit_chat_read_updated(
     last_read_message_id: int,
 ) -> None:
     user_room = get_user_room(user_id)
-    await _disconnect_expired_room_sessions(user_room)
+    await _disconnect_expired_room_sessions(user_room, check_user_active=True)
     await sio.emit(
         CHAT_READ_UPDATED_EVENT,
         {
@@ -569,6 +846,128 @@ async def emit_chat_read_updated(
         },
         room=user_room,
     )
+
+
+async def _presence_heartbeat_loop() -> None:
+    """
+    Redis 모드에서 현재 인스턴스가 실제로 소유 중인 유효 Socket 세션의 TTL만 주기적으로 갱신한다.
+    - JWT 만료 또는 DB 비활성 사용자는 갱신하지 않고 즉시 disconnect한다.
+    - Heartbeat마다 PostgreSQL UPDATE를 실행하지 않는다.
+    - Redis 장애 감지 시 클라이언트에 available=False(UNKNOWN) 통지, 복구 시 로컬 세션 재등록 및 available=True 통지.
+    """
+    interval = max(1, settings.presence_heartbeat_interval_seconds)
+    was_unavailable = False
+
+    while True:
+        try:
+            await asyncio.sleep(interval)
+            store = get_presence_store()
+            if not store.ping():
+                if not was_unavailable:
+                    was_unavailable = True
+                    logger.warning("redis presence store detected unavailable in heartbeat loop")
+                    await emit_presence_status_notice(available=False)
+                continue
+
+            recovered = was_unavailable
+            if recovered:
+                was_unavailable = False
+                logger.info("redis presence store recovered; re-registering local sessions")
+
+            now = time.time()
+            snapshot_sids = list(_local_sessions.items())
+            if snapshot_sids:
+                with SessionLocal() as db:
+                    for sid, (uid, token_exp) in snapshot_sids:
+                        if now >= token_exp:
+                            logger.info(
+                                "heartbeat disconnecting expired session user_id=%s sid=%s",
+                                uid,
+                                sid,
+                            )
+                            await _cleanup_presence_for_sid(sid, user_id=uid)
+                            await sio.disconnect(sid)
+                            continue
+
+                        user = user_repository.find_by_id(db, uid)
+                        if user is None or not user.is_active:
+                            logger.info(
+                                "heartbeat disconnecting inactive user user_id=%s sid=%s",
+                                uid,
+                                sid,
+                            )
+                            await _cleanup_presence_for_sid(sid, user_id=uid)
+                            await sio.disconnect(sid)
+                            continue
+
+                        try:
+                            payload = presence_service.renew_local_session(
+                                sid=sid,
+                                user_id=uid,
+                                instance_id=settings.resolved_instance_id,
+                                store=store,
+                            )
+                            if payload is not None:
+                                await emit_presence_updated(payload)
+                        except PresenceStoreUnavailableError:
+                            was_unavailable = True
+                            await emit_presence_status_notice(available=False)
+                            break
+
+            if recovered and not was_unavailable:
+                await emit_presence_status_notice(available=True)
+
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.warning("presence heartbeat loop error=%s", repr(exc))
+
+
+async def _presence_sweep_loop() -> None:
+    """
+    Redis 모드에서 TTL이 만료된 고아 세션(예: SIGKILL/OOM 종료 인스턴스 소유 SID)을
+    주기적으로 원자적 Lua Script로 정리하고 OFFLINE 전환 + Last Seen 갱신을 수행한다.
+    """
+    interval = max(1, settings.presence_sweep_interval_seconds)
+
+    while True:
+        try:
+            await asyncio.sleep(interval)
+            with SessionLocal() as db:
+                payloads = presence_service.sweep_expired_sessions(db)
+            for payload in payloads:
+                await emit_presence_updated(payload)
+        except asyncio.CancelledError:
+            raise
+        except PresenceStoreUnavailableError:
+            continue
+        except Exception as exc:
+            logger.warning("presence sweep loop error=%s", repr(exc))
+
+
+async def start_presence_background_tasks() -> None:
+    if not settings.is_redis_presence_enabled:
+        return
+    if _background_tasks:
+        return
+    _background_tasks.append(asyncio.create_task(_presence_heartbeat_loop()))
+    _background_tasks.append(asyncio.create_task(_presence_sweep_loop()))
+    logger.info(
+        "started redis presence background tasks heartbeat=%ss sweep=%ss ttl=%ss",
+        settings.presence_heartbeat_interval_seconds,
+        settings.presence_sweep_interval_seconds,
+        settings.presence_session_ttl_seconds,
+    )
+
+
+async def stop_presence_background_tasks() -> None:
+    while _background_tasks:
+        task = _background_tasks.pop()
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
 
 
 def _log_task_exception(task: asyncio.Task, label: str) -> None:

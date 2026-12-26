@@ -10,6 +10,7 @@ class PresenceItem(BaseModel):
     user_id: int
     status: PresenceStatusType
     last_seen_at: str | None = None
+    revision: int | None = None
 
 
 class PresenceSnapshotResponse(BaseModel):

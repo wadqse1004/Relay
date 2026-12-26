@@ -7,12 +7,14 @@ export type UserPresence = {
   status: PresenceStatus;
   last_seen_at: string | null;
   updated_at?: string | null;
+  revision?: number | null;
 };
 
 export type PresenceSnapshotItem = {
   user_id: number;
   status: ServerPresenceStatus;
   last_seen_at: string | null;
+  revision?: number | null;
 };
 
 export type PresenceSnapshotResponse = {
@@ -25,4 +27,9 @@ export type PresenceUpdatedEvent = {
   status: ServerPresenceStatus;
   last_seen_at: string | null;
   updated_at?: string | null;
+  revision?: number | null;
+};
+
+export type PresenceStatusNoticeEvent = {
+  available: boolean;
 };

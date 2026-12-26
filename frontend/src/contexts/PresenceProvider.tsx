@@ -11,12 +11,14 @@ import { getPresenceSnapshot } from "../api/presence";
 import {
   connectSharedSocket,
   getSocketConnectionStatus,
+  onPresenceStatusNotice,
   onPresenceUpdated,
   onSocketReconnect,
   onSocketStatusChange,
 } from "../api/socket";
 import { useAuth } from "../hooks/useAuth";
 import type {
+  PresenceStatusNoticeEvent,
   PresenceUpdatedEvent,
   UserPresence,
 } from "../types/presence";
@@ -39,6 +41,7 @@ export default function PresenceProvider({ children }: PresenceProviderProps) {
     {}
   );
   const [hasSnapshot, setHasSnapshot] = useState(false);
+  const [isDegraded, setIsDegraded] = useState(false);
   const [socketStatus, setSocketStatus] = useState(() =>
     getSocketConnectionStatus()
   );
@@ -68,6 +71,7 @@ export default function PresenceProvider({ children }: PresenceProviderProps) {
       );
       setLoadedForUserId(targetUserId);
       setHasSnapshot(true);
+      setIsDegraded(false);
     } catch {
       if (
         epoch !== epochRef.current ||
@@ -75,9 +79,10 @@ export default function PresenceProvider({ children }: PresenceProviderProps) {
       ) {
         return;
       }
-      // REST 조회 실패 시 임의로 모두 OFFLINE 처리하지 않고 UNKNOWN 상태 유지
+      // Redis 장애(503) 또는 조회 실패 시 Socket이 살아 있더라도 임의 OFFLINE 대신 UNKNOWN 표시
       setLoadedForUserId(targetUserId);
       setHasSnapshot(false);
+      setIsDegraded(true);
     }
   }, []);
 
@@ -108,6 +113,25 @@ export default function PresenceProvider({ children }: PresenceProviderProps) {
       );
     };
 
+    const handlePresenceStatusNotice = (notice: PresenceStatusNoticeEvent) => {
+      if (
+        epoch !== epochRef.current ||
+        activeUserIdRef.current !== targetUserId
+      ) {
+        return;
+      }
+
+      if (!notice.available) {
+        // Redis 장애 통지: Socket 연결이 살아 있어도 Presence를 UNKNOWN으로 격하
+        setIsDegraded(true);
+        setHasSnapshot(false);
+      } else {
+        // Redis 복구 통지: 이전 이벤트 타임스탬프를 초기화하고 서버 Snapshot 재동기화
+        socketEventTsRef.current.clear();
+        void fetchSnapshot();
+      }
+    };
+
     const handleReconnect = () => {
       if (
         epoch !== epochRef.current ||
@@ -129,7 +153,7 @@ export default function PresenceProvider({ children }: PresenceProviderProps) {
       }
       setSocketStatus(nextStatus);
 
-      // 본인 소켓이 최초 연결되면 REST Snapshot 응답 전에도 즉시 ONLINE 상태 반영
+      // 본인 소켓이 정상 연결되었고 Presence 백엔드가 정상일 때 즉시 ONLINE 반영
       if (nextStatus === "connected") {
         setPresenceMap((prev) =>
           applyPresenceUpdatedEvent(
@@ -147,6 +171,9 @@ export default function PresenceProvider({ children }: PresenceProviderProps) {
     };
 
     const unsubscribePresence = onPresenceUpdated(handlePresenceUpdated);
+    const unsubscribeNotice = onPresenceStatusNotice(
+      handlePresenceStatusNotice
+    );
     const unsubscribeReconnect = onSocketReconnect(handleReconnect);
     const unsubscribeStatus = onSocketStatusChange(handleStatusChange);
 
@@ -157,6 +184,7 @@ export default function PresenceProvider({ children }: PresenceProviderProps) {
       activeUserIdRef.current = null;
       socketEventTsRef.current.clear();
       unsubscribePresence();
+      unsubscribeNotice();
       unsubscribeReconnect();
       unsubscribeStatus();
     };
@@ -172,10 +200,11 @@ export default function PresenceProvider({ children }: PresenceProviderProps) {
     [isStaleUser, presenceMap]
   );
 
-  // REST Snapshot 성공 또는 Socket 연결이 유지 중인 경우에만 확정 상태 제공
-  // 둘 다 불가한 경우에는 임의 OFFLINE 대신 UNKNOWN 반환
+  // Redis 장애(isDegraded) 시 Socket 연결 여부와 무관하게 Presence 비가용(UNKNOWN) 처리
   const isAvailable =
-    !isStaleUser && (hasSnapshot || socketStatus === "connected");
+    !isStaleUser &&
+    !isDegraded &&
+    (hasSnapshot || socketStatus === "connected");
 
   const getUserPresence = useCallback(
     (userId: number): UserPresence => {
@@ -203,7 +232,6 @@ export default function PresenceProvider({ children }: PresenceProviderProps) {
         };
       }
 
-      // 본인 소켓이 끊겨 재연결 중이라면 실시간 상태를 확신할 수 없으므로 UNKNOWN 표시
       if (
         socketStatus === "reconnecting" ||
         (socketStatus === "disconnected" && !hasSnapshot)

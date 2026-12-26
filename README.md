@@ -9,7 +9,7 @@
 - **이슈 관리**: 이슈 등록, 동적 공통코드 필터/조회, `PATCH /api/issues/{issue_id}` 상태·담당자·우선순위 변경, 상태 전이 규칙 및 `issue_histories` 변경 이력, 댓글 및 내부 메모(`is_internal`)
 - **멘션 / 실시간 알림**: `USER` / `DEPARTMENT` / `ALL` 멘션 Autocomplete, JWT 인증 Socket.IO 사용자별 Room(`user:{user_id}`), 실시간 알림 Bell/Dropdown, 단건/전체 읽음, 오프라인 재연결 REST 복구, 전체 미읽음 건수(`99+`)
 - **채팅 / 채널 (Day 22–25)**: `channels`, `channel_members`, `messages`, `message_reactions` DB/ORM, Channel/Message/Thread/Reaction/Read REST API (`PATCH/DELETE /api/channels/{id}/messages/{msg_id}`, `GET/POST .../replies`, `PUT/DELETE .../reactions`, `PATCH /api/channels/{id}/read`, 마지막 멤버 탈퇴 시 자동 보관, `FOR SHARE`/`FOR UPDATE` 동시성 제어, PostgreSQL 기준 채널별 `unread_count`), `/chat` Slack 스타일 실시간 채팅 UI (인라인 메시지 수정/Soft Delete, 1단계 우측 스레드 패널, 8종 이모지 리액션, 공용 JWT Socket.IO `chat:message:new`/`updated`/`deleted`/`chat:thread:reply:new`/`chat:reaction:updated`/`chat:unread:updated`/`sync`/`chat:channel:removed`/`chat:read:updated`, 겹침 구간 `after_id` + 로드 메시지 `ids` 재연결 복구, 스마트 스크롤, Light/Dark Mode)
-- **사용자 Presence (Day 26)**: `PresenceStore` Protocol + 원자적 `InMemoryPresenceStore` (Day 27 Redis 교체 대응), 다중 세션(SID) 기반 `ONLINE`/`OFFLINE` 전환, 마지막 세션 종료 시 UTC `users.last_seen_at` 영속화, `GET /api/presence`·`GET /api/presence/{user_id}` REST API, `presence:authenticated` Room `presence:updated` 실시간 이벤트, `PresenceProvider`·`PresenceIndicator` (`Header`, `ChannelMemberPanel`, `MessageItem`, 조회 불가 시 `UNKNOWN` 구분)
+- **사용자 Presence 및 분산 Socket.IO (Day 26–27)**: `PresenceStore` Protocol (`InMemoryPresenceStore` / Lua Script 기반 `RedisPresenceStore`), `RelayAsyncRedisManager(socketio.AsyncRedisManager)` 기반 멀티 인스턴스 실시간 채팅·알림·Presence 공유, 원격 강퇴 브로드캐스트 + 수신 노드 `_handle_emit` DB 권한 최종 재검증, ZSET 만료 인덱스 + Heartbeat TTL 갱신 + 주기적 고아 세션 Sweeper(`SIGKILL` 복구), 조건부 단조 `users.last_seen_at` 영속화, Redis 장애 시 split-brain 방지(`503` / `UNKNOWN`) 및 복구 자동 재등록, `PresenceProvider`·`PresenceIndicator` (`Header`, `ChannelMemberPanel`, `MessageItem`)
 - **Backlog (미구현 메뉴)**: `/users`, `/departments` (사이드바 `준비 중` 표시 및 안내 페이지 연결)
 
 ## Tech Stack
@@ -66,15 +66,26 @@ cp frontend/.env.example frontend/.env
   - `VITE_API_BASE_URL`: 백엔드 REST 기본 URL (기본값 `http://127.0.0.1:8000`)
   - `VITE_SOCKET_URL`: 선택적 Socket.IO URL 오버라이드 (미설정 시 `VITE_API_BASE_URL` 사용)
 
-### 2. PostgreSQL 실행
+### 2. PostgreSQL 및 Redis 실행
 ```bash
 docker start Relay
+# 분산 Presence / Socket.IO 모드 사용 시 (Redis 7.4.2-alpine, 127.0.0.1:6379, 휘발성 모드)
+docker compose -f docker-compose.redis.yml up -d
+docker exec Relay-Redis redis-cli ping
 ```
 
-### 3. Backend 실행
+### 3. Backend 실행 (단일 InMemory 모드 vs 멀티 인스턴스 Redis 모드)
 ```bash
+# 단일 서버 (기본 InMemory 모드)
 cd backend
 .venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
+
+# 멀티 인스턴스 (Redis 모드 — 터미널 2개에서 각각 실행)
+PRESENCE_STORE_BACKEND=redis SOCKETIO_MANAGER_BACKEND=redis INSTANCE_ID=node-a \
+  .venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000
+
+PRESENCE_STORE_BACKEND=redis SOCKETIO_MANAGER_BACKEND=redis INSTANCE_ID=node-b \
+  .venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8001
 ```
 
 ### 4. Frontend 실행
@@ -85,16 +96,20 @@ npm run dev
 
 ## 테스트 실행 방법
 
-### Backend 통합 / 권한 / Socket.IO / 동시성 / 채팅 / Presence 테스트
-PostgreSQL `Relay` 컨테이너가 실행 중이어야 하며, 테스트 생성 데이터는 종료 시 자동 정리됩니다 (`backend/tests/` 8개 스위트, 47개 테스트).
+### Backend 통합 / 권한 / Socket.IO / 동시성 / 채팅 / Presence / Redis 분산 테스트
+PostgreSQL `Relay` 및 Redis `Relay-Redis` 컨테이너가 실행 중이어야 하며, 테스트 생성 데이터 및 테스트 전용 Redis Key Prefix는 종료 시 자동 정리됩니다 (`backend/tests/` 10개 스위트, 57개 테스트).
 ```bash
 cd backend
 .venv/bin/python -m compileall -q app tests
+# 전체 테스트 (기존 InMemory 47개 + Redis Presence 5개 + 멀티 인스턴스 분산 5개)
 .venv/bin/python -m unittest discover -s tests -v
+
+# Redis 분산 테스트만 개별 실행
+.venv/bin/python -m unittest tests/test_redis_presence.py tests/test_distributed_socketio.py -v
 ```
 
 ### Frontend 단위 테스트 / 정적 검사 / 빌드
-`vitest` 7개 테스트 파일(38개 테스트), ESLint, TypeScript + Vite Build를 실행합니다.
+`vitest` 7개 테스트 파일(39개 테스트), ESLint, TypeScript + Vite Build를 실행합니다.
 ```bash
 cd frontend
 npm test
@@ -103,7 +118,7 @@ npm run build
 ```
 
 ### 다중 브라우저 E2E 테스트
-PostgreSQL `Relay` 컨테이너 실행 및 Google Chrome 설치(`CHROME_BIN`으로 경로 지정 가능)가 필요합니다.
+PostgreSQL `Relay`, Redis `Relay-Redis`(분산 E2E) 및 Google Chrome 설치(`CHROME_BIN`으로 경로 지정 가능)가 필요합니다.
 ```bash
 # 기존 MVP 통합 E2E (연차/결재/이슈/멘션/알림/권한/회귀)
 backend/.venv/bin/python tests/e2e/test_mvp_e2e.py
@@ -119,13 +134,25 @@ backend/.venv/bin/python tests/e2e/test_chat_advanced_e2e.py
 
 # 사용자 Presence E2E (기본 ONLINE/OFFLINE+Last Seen, 다중 세션 유지/종료, 네트워크 단절 heartbeat 감지 및 재연결 복구, 기존 기능 공존)
 backend/.venv/bin/python tests/e2e/test_presence_e2e.py
+
+# 멀티 인스턴스 분산 E2E (Backend 8000/8001 + Frontend 5173/5174 + Chrome 2세션: 교차 노드 Presence/채팅/알림/원격 강퇴/SIGKILL 고아 정리)
+backend/.venv/bin/python tests/e2e/test_distributed_e2e.py
 ```
 
-## 남은 기술부채 및 Day 27 Redis 전환 계획
-- **Day 27 Redis 전환 대상**: `InMemoryPresenceStore` → `RedisPresenceStore` (`PresenceStore` Protocol 구현체 교체), `socketio.AsyncServer` → `AsyncRedisManager` 연동
-- **분산 환경 추가 해결 과제**: 인스턴스 비정상 종료(SIGKILL/OOM) 시 잔존 SID 정리용 Redis TTL/heartbeat 갱신 전략, 멀티 노드 간 원자적 `ONLINE`/`OFFLINE` 전환(Lua 스크립트 또는 Redis 트랜잭션), `last_seen_at` 단조 증가 보장
-- **단일 프로세스 Presence 제한사항**: 네트워크 단절 시 `SOCKETIO_PING_INTERVAL`+`SOCKETIO_PING_TIMEOUT` 범위 내 감지 지연 발생, 서버 비정상 종료 시 `disconnect` 핸들러 미실행으로 정확한 종료 시각(`last_seen_at`) 기록 불가 (단, 재시작 시 인메모리 스토어 초기화로 오래된 `ONLINE` 영구 잔존은 방지)
+## 분산 아키텍처 기술 선택 (Day 27)
+- **Redis 도입 이유 및 PostgreSQL과 책임 분리**: 다중 백엔드 인스턴스 간 휘발성 접속 세션(Presence) 공유와 서버 간 Socket.IO 이벤트 중계는 메모리 속도·TTL 관리에 특화된 Redis가 담당하고, 업무 데이터(이슈·결재·메시지·멤버십·`users.last_seen_at`)의 영속 Source of Truth는 PostgreSQL이 유지한다.
+- **Redis Pub/Sub vs Redis Streams 트레이드오프**: 실시간 알림/채팅/Presence 팬아웃에는 `python-socketio` `AsyncRedisManager`와 자연스럽게 통합되고 지연이 낮은 Redis Pub/Sub(at-most-once)를 선택했다. Pub/Sub는 오프라인/장애 중 유실된 이벤트를 재전달하지 않으므로(Redis Streams/Consumer Group과의 트레이드오프), 클라이언트는 재연결 시 PostgreSQL 기반 REST API(`after_id` + `ids` + `/api/notifications` + `/api/presence`)로 최종 정합성을 복구한다.
+- **Redis Key 설계 및 TTL/Sweeper 정책**: `{prefix}:presence:session:{sid}`(HASH, `PEXPIRE=TTL*2`), `user:{uid}:sessions`(SET), `online`(SET), `instance:{inst}`(SET), `expiry`(ZSET, score=`expires_at_ms`), `rev:{uid}`(STRING). Set 내부 개별 SID 자동 만료 불가 문제를 해결하기 위해 `expiry` ZSET 인덱스와 주기적 Heartbeat 갱신(`15s`) + Sweeper(`10s`, 기본 TTL `45s`) 및 자체 치유 조회를 결합했다.
+- **Lua Script 선택 이유**: Redis 단일 스레드에서 서버 `TIME`과 함께 세션 등록/제거/갱신/만료 정리 및 `revision` 증가를 원자적으로 실행하여 다중 인스턴스 동시 접속·종료·정리 경쟁과 호스트 시계 오차를 원천 차단했다.
+- **분산 Room 접근 제어**: 강퇴 커밋 후 `relay_evict_user_channel` 제어 메시지를 원격 노드에 전파할 뿐만 아니라, 모든 노드의 `RelayAsyncRedisManager._handle_emit`에서 로컬 소켓 전달 직전 PostgreSQL 활성 멤버십과 JWT 만료 여부를 최종 재검증하여 Pub/Sub 경쟁 조건으로 인한 비멤버 이벤트 유출을 차단한다.
+- **Redis 장애 및 복구 정책**: Redis 모드에서 장애 발생 시 `InMemoryPresenceStore`로 자동 폴백하지 않아 split-brain을 방지한다. `GET /api/presence`는 `503`을 반환하고 연결된 클라이언트에 `presence:status {available: false}`를 전송해 `UNKNOWN`으로 표시하며, PostgreSQL 업무 REST API는 그대로 유지된다. Redis 복구 시 Heartbeat 루프가 유효 로컬 세션을 재등록하고 `available: true`를 전파해 Snapshot을 재동기화한다.
+- **Last Seen 정합성 정책**: 마지막 유효 세션 종료 또는 TTL 만료 감지 시각(Redis 서버 `TIME`, `SIGKILL` 시에는 실제 종료 시각이 아닌 만료 감지 시각)을 `WHERE last_seen_at IS NULL OR last_seen_at < :ts` 조건부 단조 `UPDATE`로 저장한다.
+- **향후 Day 29 Nginx Load Balancer 도입 시 고려사항**: Socket.IO가 `polling` → `websocket` 업그레이드 핸드셰이크를 수행하므로 Nginx에서 `Upgrade`/`Connection` 헤더 전달 및 `ip_hash` 또는 쿠키 기반 Sticky Session(또는 WebSocket 전용 transport) 설정이 필요하다.
+
+## 남은 기술부채 (운영 배포 전 검토 대상)
 - Refresh Token 및 Token Rotation 도입, `HttpOnly; Secure; SameSite` 쿠키 저장 및 서버 측 토큰 폐기 정책 검토
+- 단일 Redis 인스턴스 SPOF (운영 고가용성 구성 시 Redis Sentinel/Cluster 검토)
+- Redis 장애 중 Pub/Sub로 유실된 실시간 이벤트는 복구 후 클라이언트 REST 재동기화로 보완됨 (Transactional Outbox / Streams 미도입)
 - Socket.IO 장기 연결 중 사용자 비활성화 및 토큰 만료 즉시 감지 강화
 - 재연결 복구 보장 범위: 현재 화면에 로드된 메시지(`ids` 동기화) + 열린 스레드 + 5건 겹침 `after_id` 신규 메시지만 자동 동기화하며, 미로드 과거 페이지의 변경 사항은 해당 페이지 진입 시 REST로 조회됨
-- `passlib 1.7.4` + `bcrypt 4.3` 버전 조회 경고 정리
+- `passlib 1.7.4` + `bcrypt 4.3` 버전 조회 경고 정리 및 Vite 번들 청크 분할 검토
