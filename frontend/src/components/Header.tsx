@@ -1,13 +1,17 @@
 import { useNavigate } from "react-router-dom";
 
 import { useAuth } from "../hooks/useAuth";
+import { usePresence } from "../hooks/usePresence";
 import { useTheme } from "../hooks/useTheme";
 import NotificationBell from "./NotificationBell";
+import PresenceIndicator from "./PresenceIndicator";
 
 export default function Header() {
   const navigate = useNavigate();
   const { user, logout } = useAuth();
+  const { getUserPresence } = usePresence();
   const { theme, toggleTheme } = useTheme();
+  const myPresence = user ? getUserPresence(user.id) : null;
 
   const handleLogout = () => {
     logout();
@@ -19,7 +23,17 @@ export default function Header() {
       <div className="header-user-info">
         {user && (
           <>
-            <strong>{user.name}</strong>
+            <span className="header-user-name-with-presence">
+              <strong>{user.name}</strong>
+              {myPresence && (
+                <PresenceIndicator
+                  status={myPresence.status}
+                  lastSeenAt={myPresence.last_seen_at}
+                  showLabel
+                  size="sm"
+                />
+              )}
+            </span>
             {user.department_name && <span>{user.department_name}</span>}
           </>
         )}

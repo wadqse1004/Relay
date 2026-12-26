@@ -2,6 +2,8 @@ import axios from "axios";
 import { useState, type FormEvent } from "react";
 
 import { addChannelMember, removeChannelMember } from "../../api/chat";
+import { usePresence } from "../../hooks/usePresence";
+import PresenceIndicator from "../PresenceIndicator";
 import type {
   ChannelItem,
   ChannelMemberItem,
@@ -57,6 +59,7 @@ export default function ChannelMemberPanel({
   const [confirmSelfLeave, setConfirmSelfLeave] = useState(false);
   const [errorMessage, setErrorMessage] = useState("");
   const [successMessage, setSuccessMessage] = useState("");
+  const { getUserPresence } = usePresence();
 
   const myRole = channel.my_role;
   const canInvite =
@@ -239,11 +242,21 @@ export default function ChannelMemberPanel({
             {members.map((member) => {
               const isSelf = member.user_id === currentUserId;
               const showKick = canKickMember(member);
+              const memberPresence = getUserPresence(member.user_id);
 
               return (
-                <li key={member.id} className="chat-member-row">
+                <li
+                  key={member.id}
+                  className="chat-member-row"
+                  data-member-user-id={member.user_id}
+                >
                   <div className="chat-member-info">
                     <div className="chat-member-name-row">
+                      <PresenceIndicator
+                        status={memberPresence.status}
+                        lastSeenAt={memberPresence.last_seen_at}
+                        size="sm"
+                      />
                       <strong>
                         {member.user_name}
                         {isSelf && " (나)"}
@@ -258,6 +271,16 @@ export default function ChannelMemberPanel({
                         ? ` · ${member.department_name}`
                         : ""}
                     </span>
+                    {memberPresence.status === "OFFLINE" && (
+                      <div className="chat-member-last-seen">
+                        <PresenceIndicator
+                          status={memberPresence.status}
+                          lastSeenAt={memberPresence.last_seen_at}
+                          showLastSeen
+                          size="sm"
+                        />
+                      </div>
+                    )}
                   </div>
 
                   {showKick && (

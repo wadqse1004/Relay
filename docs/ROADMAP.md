@@ -395,12 +395,24 @@
 - [x] Frontend UI 구현: `MessageItem` 인라인 수정/삭제 확인/삭제 안내/8종 이모지 리액션 칩·피커, `ThreadPanel` 및 `useChatThread` 커스텀 훅(`ChannelMemberPanel`과 상호 배타 레이아웃, `MessageComposer` 재사용, 채널 전환 상태 정리, 역순/삭제 후 지연 수정 방어)
 - [x] Backend 고급 채팅 테스트(`backend/tests/test_chat_advanced.py`, 43/43), Frontend 단위 테스트(`chatMessages.test.ts` + `ChatPage.test.tsx`, 34/34), 3-브라우저 고급 채팅 E2E(`tests/e2e/test_chat_advanced_e2e.py`) 및 전체 MVP/Chat UI/Realtime E2E 회귀 검증 완료
 
+## Day 26 — User Presence
+
+- [x] `users.last_seen_at` UTC 컬럼 DDL 작성 및 PostgreSQL 멱등 적용 (`database/ddl/007_presence.sql`), `User` ORM 및 `docs/DATABASE.md` 반영
+- [x] Day 27 Redis 교체를 고려한 `PresenceStore` Protocol 및 원자적(`RLock`) `InMemoryPresenceStore` 구현 (`backend/app/core/presence_store.py`)
+- [x] `PresenceRepository`, `PresenceService`, `PresenceRouter`(`GET /api/presence`, `GET /api/presence/{user_id}`, 배치 `user_ids` 조회, N+1 방지, JWT `CurrentUser` 필수) 구현
+- [x] 기존 공용 Socket.IO 서버 연동: `presence:authenticated` Room, `connect`/`disconnect` 및 만료·비활성 세션 정리 경로에서 `PresenceStore` 동기화, 최초 `ONLINE`/최종 `OFFLINE` 전환 시에만 `presence:updated` best-effort 발행(중복 이벤트 및 PII 차단)
+- [x] 다중 세션(복수 탭/기기) 정합성 및 지연된 이전 SID disconnect 방어, 마지막 세션 종료 시에만 `users.last_seen_at` 영속화 (heartbeat 중 DB UPDATE 금지)
+- [x] Frontend 공용 Socket(`socket.ts`) 확장 및 `PresenceProvider` / `usePresence` / `presenceState.ts` 구현 (초기 REST Snapshot vs Socket 경쟁 조건 방어, 역순 이벤트 무시, 재연결 Snapshot 재동기화, 조회 불가 시 임의 OFFLINE 대신 `UNKNOWN` 구분, 로그아웃/계정 전환 상태 정리, StrictMode 중복 방지)
+- [x] `PresenceIndicator` 컴포넌트 구현 및 `Header`·`ChannelMemberPanel`(OFFLINE Last Seen 표시)·`MessageItem` 적용 (Light/Dark Mode 및 접근성 `aria-label` 지원)
+- [x] Backend Presence 테스트(`backend/tests/test_presence.py`, 47/47), Frontend 단위 테스트(`PresenceContext.test.tsx`, 38/38), 3-브라우저 Presence E2E(`tests/e2e/test_presence_e2e.py`) 및 기존 4종 E2E 회귀 검증 완료
+
 ## Backlog (Post-MVP)
 
-- [ ] Day 26+: DIRECT / DM 채널, 파일 첨부, 메시지 전문 검색, 관리자 강제 메시지 삭제, 스레드 전용 읽음 포인터/알림 구독, 채팅 멘션 알림
+- [ ] Day 27: Redis 기반 분산 Presence (`RedisPresenceStore` 교체, Socket.IO Redis Adapter, 멀티 인스턴스 세션 TTL/heartbeat 동기화 및 서버 비정상 종료 복구)
+- [ ] DIRECT / DM 채널, 파일 첨부, 메시지 전문 검색, 관리자 강제 메시지 삭제, 스레드 전용 읽음 포인터/알림 구독, 채팅 멘션 알림
 - [ ] `/users` 임직원 관리 CRUD
 - [ ] `/departments` 부서 관리 CRUD
-- [ ] Presence / Redis / Refresh Token Rotation / Mention 영속 테이블 / 메시지 수정 원문 감사 이력 검토
+- [ ] Refresh Token Rotation / Mention 영속 테이블 / 메시지 수정 원문 감사 이력 검토
 
 
 

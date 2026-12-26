@@ -10,6 +10,7 @@ from app.core.auth import AuthError, authenticate_access_token
 from app.core.config import settings
 from app.core.database import SessionLocal
 from app.repositories import channel_repository, user_repository
+from app.services import presence_service
 
 logger = logging.getLogger("relay.socketio")
 if not logger.handlers:
@@ -32,10 +33,14 @@ CHAT_UNREAD_UPDATED_EVENT = "chat:unread:updated"
 CHAT_UNREAD_SYNC_EVENT = "chat:unread:sync"
 CHAT_CHANNEL_REMOVED_EVENT = "chat:channel:removed"
 CHAT_READ_UPDATED_EVENT = "chat:read:updated"
+PRESENCE_UPDATED_EVENT = "presence:updated"
+PRESENCE_ROOM = "presence:authenticated"
 
 sio = socketio.AsyncServer(
     async_mode="asgi",
     cors_allowed_origins=settings.cors_origin_list,
+    ping_interval=settings.socketio_ping_interval,
+    ping_timeout=settings.socketio_ping_timeout,
 )
 
 
@@ -95,10 +100,63 @@ async def join_user_room(sid: str, user_id: int) -> str:
     return room
 
 
+async def emit_presence_updated(
+    payload: dict,
+    skip_sid: str | None = None,
+) -> None:
+    """
+    인증된 활성 사용자 Room(presence:authenticated)에만 best-effort로 Presence 이벤트를 발행한다.
+    전송 실패 시 로그만 남기고 기존 Socket / DB 동작에 영향을 주지 않는다.
+    """
+    try:
+        await sio.emit(
+            PRESENCE_UPDATED_EVENT,
+            payload,
+            room=PRESENCE_ROOM,
+            skip_sid=skip_sid,
+        )
+        logger.info(
+            "presence emit user_id=%s status=%s",
+            payload.get("user_id"),
+            payload.get("status"),
+        )
+    except Exception as exc:
+        logger.warning(
+            "presence emit failed user_id=%s status=%s error=%s",
+            payload.get("user_id"),
+            payload.get("status"),
+            repr(exc),
+        )
+
+
+async def _cleanup_presence_for_sid(
+    sid: str,
+    user_id: int | None = None,
+) -> None:
+    try:
+        with SessionLocal() as db:
+            payload = presence_service.handle_user_disconnected(
+                db=db,
+                sid=sid,
+                user_id=user_id,
+            )
+    except Exception as exc:
+        logger.warning(
+            "presence disconnect cleanup failed sid=%s user_id=%s error=%s",
+            sid,
+            user_id,
+            repr(exc),
+        )
+        return
+
+    if payload is not None:
+        await emit_presence_updated(payload, skip_sid=sid)
+
+
 async def _verify_active_socket_session(sid: str) -> int | None:
     """
     이벤트 처리 시점에 Socket 세션의 JWT 만료 여부와 사용자 활성 상태를 재검증한다.
-    만료되거나 비활성화된 세션은 즉시 disconnect한다.
+    만료되거나 비활성화된 세션은 즉시 disconnect하고 PresenceStore에서도 정리한다.
     """
     try:
         session = await sio.get_session(sid)
@@ -116,6 +174,7 @@ async def _verify_active_socket_session(sid: str) -> int | None:
 
     if isinstance(token_exp, (int, float)) and time.time() >= token_exp:
         logger.info("socket disconnect expired session user_id=%s sid=%s", user_id, sid)
+        await _cleanup_presence_for_sid(sid, user_id=user_id)
         await sio.disconnect(sid)
         return None
 
@@ -127,6 +186,7 @@ async def _verify_active_socket_session(sid: str) -> int | None:
                 user_id,
                 sid,
             )
+            await _cleanup_presence_for_sid(sid, user_id=user_id)
             await sio.disconnect(sid)
             return None
 
@@ -161,7 +221,13 @@ async def connect(sid: str, environ: dict, auth: object = None):
         },
     )
     await join_user_room(sid, user_id)
+    await sio.enter_room(sid, PRESENCE_ROOM)
     logger.info("socket connect user_id=%s sid=%s", user_id, sid)
+
+    # 최초 유효 세션인 경우에만 ONLINE Presence 이벤트 발행 (중복 ONLINE 방지)
+    presence_payload = presence_service.handle_user_connected(user_id, sid)
+    if presence_payload is not None:
+        await emit_presence_updated(presence_payload, skip_sid=sid)
 
 
 @sio.event
@@ -170,10 +236,11 @@ async def disconnect(sid: str):
     try:
         session = await sio.get_session(sid)
         if isinstance(session, dict):
-            user_id = session.get("user_id")
+            user_id = _parse_positive_int(session.get("user_id"))
     except Exception:
         user_id = None
 
+    await _cleanup_presence_for_sid(sid, user_id=user_id)
     logger.info("socket disconnect user_id=%s sid=%s", user_id, sid)
 
 
@@ -267,12 +334,14 @@ async def _disconnect_expired_room_sessions(room: str) -> None:
 
         token_exp = session.get("token_exp")
         if isinstance(token_exp, (int, float)) and now >= token_exp:
+            uid = _parse_positive_int(session.get("user_id"))
             logger.info(
                 "socket disconnect expired session user_id=%s sid=%s room=%s",
-                session.get("user_id"),
+                uid,
                 sid,
                 room,
             )
+            await _cleanup_presence_for_sid(sid, user_id=uid)
             await sio.disconnect(sid)
 
 
@@ -301,12 +370,14 @@ async def _prune_unauthorized_channel_room_sessions(
 
         token_exp = session.get("token_exp")
         if isinstance(token_exp, (int, float)) and now >= token_exp:
+            uid = _parse_positive_int(session.get("user_id"))
             logger.info(
                 "socket disconnect expired chat session user_id=%s sid=%s room=%s",
-                session.get("user_id"),
+                uid,
                 sid,
                 room,
             )
+            await _cleanup_presence_for_sid(sid, user_id=uid)
             await sio.disconnect(sid)
             continue
 

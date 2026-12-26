@@ -25,6 +25,8 @@ class Settings(BaseSettings):
     access_token_expire_minutes: int = 60
 
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
+    socketio_ping_interval: int = 10
+    socketio_ping_timeout: int = 10
 
     model_config = SettingsConfigDict(
         env_file=".env",

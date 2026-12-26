@@ -93,4 +93,12 @@ Common Code Seed: `database/seed/007_chat_seed.sql`
 - `CHANNEL_ROLE`: `OWNER`, `ADMIN`, `MEMBER`
 - `MESSAGE_TYPE`: `TEXT`, `SYSTEM`
 
+## User Presence (Last Seen)
+
+DDL: `database/ddl/007_presence.sql`
+
+### Columns Added
+
+- `users.last_seen_at` (`TIMESTAMP`, nullable, UTC): 마지막 유효 Socket.IO 세션 종료 시각을 영속화하여 서버 재시작 후에도 `OFFLINE` 사용자의 마지막 접속 시각을 조회한다. Socket heartbeat마다 갱신하지 않고, 마지막 유효 세션이 종료되어 `ONLINE → OFFLINE` 전환이 확정될 때만 1회 `UPDATE`한다.
+
 

@@ -15,8 +15,10 @@ import type {
   SocketConnectionStatus,
 } from "../types/chat";
 import type { NotificationItem } from "../types/notification";
+import type { PresenceUpdatedEvent } from "../types/presence";
 
 export type NotificationListener = (notification: NotificationItem) => void;
+export type PresenceUpdatedListener = (event: PresenceUpdatedEvent) => void;
 export type SocketReconnectListener = () => void;
 export type SocketStatusListener = (status: SocketConnectionStatus) => void;
 export type ChatMessageListener = (message: MessageItem) => void;
@@ -52,6 +54,7 @@ const CHAT_UNREAD_UPDATED_EVENT = "chat:unread:updated";
 const CHAT_UNREAD_SYNC_EVENT = "chat:unread:sync";
 const CHAT_CHANNEL_REMOVED_EVENT = "chat:channel:removed";
 const CHAT_READ_UPDATED_EVENT = "chat:read:updated";
+const PRESENCE_UPDATED_EVENT = "presence:updated";
 const CHANNEL_JOIN_ACK_TIMEOUT_MS = 5000;
 
 // React StrictMode / HMR 환경에서 중복 연결과 중복 리스너를 방지하기 위한 싱글톤 관리
@@ -75,6 +78,7 @@ const chatUnreadListeners = new Set<ChatUnreadUpdatedListener>();
 const chatUnreadSyncListeners = new Set<ChatUnreadSyncListener>();
 const chatChannelRemovedListeners = new Set<ChatChannelRemovedListener>();
 const chatReadListeners = new Set<ChatReadUpdatedListener>();
+const presenceUpdatedListeners = new Set<PresenceUpdatedListener>();
 
 function setConnectionStatus(next: SocketConnectionStatus): void {
   if (connectionStatus === next) {
@@ -200,6 +204,9 @@ function ensureSocket(userId: number, accessToken: string): Socket {
   });
   chatReadListeners.forEach((listener) => {
     socket.on(CHAT_READ_UPDATED_EVENT, listener);
+  });
+  presenceUpdatedListeners.forEach((listener) => {
+    socket.on(PRESENCE_UPDATED_EVENT, listener);
   });
 
   socketInstance = socket;
@@ -481,6 +488,23 @@ export function onChatReadUpdated(
   return () => {
     if (chatReadListeners.delete(listener) && socketInstance) {
       socketInstance.off(CHAT_READ_UPDATED_EVENT, listener);
+    }
+  };
+}
+
+export function onPresenceUpdated(
+  listener: PresenceUpdatedListener
+): () => void {
+  if (!presenceUpdatedListeners.has(listener)) {
+    presenceUpdatedListeners.add(listener);
+    if (socketInstance) {
+      socketInstance.on(PRESENCE_UPDATED_EVENT, listener);
+    }
+  }
+
+  return () => {
+    if (presenceUpdatedListeners.delete(listener) && socketInstance) {
+      socketInstance.off(PRESENCE_UPDATED_EVENT, listener);
     }
   };
 }

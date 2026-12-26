@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 
+import { usePresence } from "../../hooks/usePresence";
 import type { MessageItem as ChatMessage } from "../../types/chat";
 import {
   DEFAULT_REACTION_EMOJIS,
   formatMessageTime,
 } from "../../utils/chatMessages";
+import PresenceIndicator from "../PresenceIndicator";
 
 const MAX_MESSAGE_LENGTH = 4000;
 
@@ -44,6 +46,8 @@ export default function MessageItem({
   const [pendingEmoji, setPendingEmoji] = useState<string | null>(null);
   const [actionError, setActionError] = useState("");
   const isComposingRef = useRef(false);
+  const { getUserPresence } = usePresence();
+  const senderPresence = getUserPresence(message.sender_id);
 
   // 메시지가 삭제 상태가 되면 열려 있던 편집/삭제/리액션 UI 즉시 정리
   const effectiveIsEditing = isEditing && !message.is_deleted;
@@ -195,6 +199,11 @@ export default function MessageItem({
       <div className="chat-message-bubble">
         <div className="chat-message-meta">
           <strong className="chat-message-sender">
+            <PresenceIndicator
+              status={senderPresence.status}
+              lastSeenAt={senderPresence.last_seen_at}
+              size="sm"
+            />
             {message.sender_name}
             {isOwn && <span className="chat-message-self-tag">나</span>}
           </strong>

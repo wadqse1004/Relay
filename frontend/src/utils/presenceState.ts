@@ -1,0 +1,156 @@
+import type {
+  PresenceSnapshotResponse,
+  PresenceStatus,
+  PresenceUpdatedEvent,
+  UserPresence,
+} from "../types/presence";
+
+function parseIsoMs(value: string | null | undefined): number {
+  if (!value) {
+    return 0;
+  }
+  const ms = new Date(value).getTime();
+  return Number.isNaN(ms) ? 0 : ms;
+}
+
+/**
+ * REST Presence Snapshot을 현재 맵에 병합한다.
+ * REST 요청 진행 중에 더 최신 Socket presence:updated 이벤트가 먼저 도착했다면
+ * 오래된 Snapshot 응답이 최신 실시간 상태를 덮어쓰지 않도록 방어한다.
+ */
+export function mergePresenceSnapshot(
+  current: Record<number, UserPresence>,
+  snapshot: PresenceSnapshotResponse,
+  socketEventTimestamps: ReadonlyMap<number, number>
+): Record<number, UserPresence> {
+  const snapshotMs = parseIsoMs(snapshot.server_time);
+  const next: Record<number, UserPresence> = {};
+
+  for (const item of snapshot.items) {
+    const existing = current[item.user_id];
+    const lastSocketMs = socketEventTimestamps.get(item.user_id) ?? 0;
+
+    if (existing && lastSocketMs > 0 && snapshotMs > 0 && lastSocketMs > snapshotMs) {
+      next[item.user_id] = existing;
+      continue;
+    }
+
+    next[item.user_id] = {
+      user_id: item.user_id,
+      status: item.status,
+      last_seen_at: item.status === "ONLINE" ? null : item.last_seen_at,
+      updated_at: snapshot.server_time,
+    };
+  }
+
+  // Snapshot에 포함되지 않았지만 직전에 실시간 이벤트를 수신한 사용자 유지
+  for (const [rawId, entry] of Object.entries(current)) {
+    const uid = Number(rawId);
+    if (!(uid in next)) {
+      const lastSocketMs = socketEventTimestamps.get(uid) ?? 0;
+      if (lastSocketMs > snapshotMs) {
+        next[uid] = entry;
+      }
+    }
+  }
+
+  return next;
+}
+
+/**
+ * 실시간 presence:updated 이벤트를 적용한다.
+ * - 중복 동일 상태 무시
+ * - 이전 시각의 지연/역순 이벤트에 의한 상태 역행 방지
+ */
+export function applyPresenceUpdatedEvent(
+  current: Record<number, UserPresence>,
+  event: PresenceUpdatedEvent,
+  socketEventTimestamps: Map<number, number>
+): Record<number, UserPresence> {
+  const eventMs =
+    parseIsoMs(event.updated_at) ||
+    parseIsoMs(event.last_seen_at) ||
+    Date.now();
+  const prevEventMs = socketEventTimestamps.get(event.user_id) ?? 0;
+
+  if (prevEventMs > 0 && eventMs < prevEventMs) {
+    return current;
+  }
+
+  const existing = current[event.user_id];
+  const normalizedLastSeen =
+    event.status === "ONLINE" ? null : event.last_seen_at;
+
+  if (
+    existing &&
+    existing.status === event.status &&
+    existing.last_seen_at === normalizedLastSeen
+  ) {
+    if (eventMs > prevEventMs) {
+      socketEventTimestamps.set(event.user_id, eventMs);
+    }
+    return current;
+  }
+
+  socketEventTimestamps.set(event.user_id, eventMs);
+
+  return {
+    ...current,
+    [event.user_id]: {
+      user_id: event.user_id,
+      status: event.status,
+      last_seen_at: normalizedLastSeen,
+      updated_at: event.updated_at ?? event.last_seen_at ?? null,
+    },
+  };
+}
+
+export function formatLastSeen(lastSeenAt: string | null): string {
+  if (!lastSeenAt) {
+    return "접속 기록 없음";
+  }
+
+  const date = new Date(lastSeenAt);
+  if (Number.isNaN(date.getTime())) {
+    return lastSeenAt;
+  }
+
+  const diffMs = Date.now() - date.getTime();
+  if (diffMs >= 0 && diffMs < 60_000) {
+    return "방금 전";
+  }
+  if (diffMs >= 60_000 && diffMs < 3_600_000) {
+    const minutes = Math.floor(diffMs / 60_000);
+    return `${minutes}분 전`;
+  }
+
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+  const hours = String(date.getHours()).padStart(2, "0");
+  const minutes = String(date.getMinutes()).padStart(2, "0");
+  return `${year}-${month}-${day} ${hours}:${minutes}`;
+}
+
+export function getPresenceLabel(status: PresenceStatus): string {
+  if (status === "ONLINE") {
+    return "온라인";
+  }
+  if (status === "OFFLINE") {
+    return "오프라인";
+  }
+  return "상태 확인 불가";
+}
+
+export function getPresenceAriaLabel(
+  status: PresenceStatus,
+  lastSeenAt?: string | null
+): string {
+  if (status === "ONLINE") {
+    return "온라인";
+  }
+  if (status === "OFFLINE") {
+    return `오프라인 · 마지막 접속 ${formatLastSeen(lastSeenAt ?? null)}`;
+  }
+  return "접속 상태 확인 불가";
+}
