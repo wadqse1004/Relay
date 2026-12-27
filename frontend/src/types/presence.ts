@@ -8,6 +8,7 @@ export type UserPresence = {
   last_seen_at: string | null;
   updated_at?: string | null;
   revision?: number | null;
+  generation?: number | null;
 };
 
 export type PresenceSnapshotItem = {
@@ -15,11 +16,13 @@ export type PresenceSnapshotItem = {
   status: ServerPresenceStatus;
   last_seen_at: string | null;
   revision?: number | null;
+  generation?: number | null;
 };
 
 export type PresenceSnapshotResponse = {
   items: PresenceSnapshotItem[];
   server_time: string;
+  generation?: number | null;
 };
 
 export type PresenceUpdatedEvent = {
@@ -28,8 +31,10 @@ export type PresenceUpdatedEvent = {
   last_seen_at: string | null;
   updated_at?: string | null;
   revision?: number | null;
+  generation?: number | null;
 };
 
 export type PresenceStatusNoticeEvent = {
   available: boolean;
+  scope?: string;
 };

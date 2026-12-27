@@ -99,6 +99,27 @@ DDL: `database/ddl/007_presence.sql`
 
 ### Columns Added
 
-- `users.last_seen_at` (`TIMESTAMP`, nullable, UTC): 마지막 유효 Socket.IO 세션 종료 시각을 영속화하여 서버 재시작 후에도 `OFFLINE` 사용자의 마지막 접속 시각을 조회한다. Socket heartbeat마다 갱신하지 않고, 마지막 유효 세션이 종료되어 `ONLINE → OFFLINE` 전환이 확정될 때만 1회 `UPDATE`한다.
+- `users.last_seen_at` (`TIMESTAMP`, nullable, UTC): 마지막 유효 Socket.IO 세션 종료 시각을 영속화하여 서버 재시작 후에도 `OFFLINE` 사용자의 마지막 접속 시각을 조회한다. Socket heartbeat마다 갱신하지 않고, 마지막 유효 세션이 종료되어 `ONLINE → OFFLINE` 전환이 확정될 때만 조건부 단조 증가 `UPDATE`로 1회 갱신한다. (실제 PostgreSQL 컬럼 타입은 `timestamp without time zone`이며, PostgreSQL 세션 TimeZone `Etc/UTC` 기준으로 naive UTC 값을 저장·직렬화한다.)
+
+## Schema Initialization Order (Day 29 / Day 30 Reproducibility)
+
+현재 저장소는 `alembic` 패키지가 설치되어 있으나 마이그레이션 스크립트 대신 순차 DDL/Seed SQL 파일로 스키마를 관리한다. 신규 DB 컨테이너(Day 29) 및 격리 테스트 DB(Day 30) 초기화 시 아래 순서를 준수한다.
+
+1. DDL 순차 실행:
+   - `database/ddl/001_master.sql`
+   - `database/ddl/002_approval.sql`
+   - `database/ddl/003_leave.sql`
+   - `database/ddl/004_issue.sql`
+   - `database/ddl/005_notification.sql`
+   - `database/ddl/006_chat.sql`
+   - `database/ddl/007_presence.sql`
+2. Seed 순차 실행 (멱등성 지원):
+   - `database/seed/001_master_seed.sql`
+   - `database/seed/002_approval_seed.sql`
+   - `database/seed/003_leave_seed.sql`
+   - `database/seed/004_issue_seed.sql`
+   - `database/seed/005_issue_test_seed.sql` (개발/테스트용 기본 이슈 5건)
+   - `database/seed/006_notification_seed.sql`
+   - `database/seed/007_chat_seed.sql`
 
 

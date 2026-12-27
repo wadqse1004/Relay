@@ -11,6 +11,7 @@ import {
   connectNotificationSocket,
   disconnectNotificationSocket,
   onNotification,
+  onRealtimeRecovered,
   onSocketReconnect,
 } from "../api/socket";
 import type { NotificationItem } from "../types/notification";
@@ -224,6 +225,7 @@ export function useNotifications(
 
     const unsubscribeNotification = onNotification(handleIncomingNotification);
     const unsubscribeReconnect = onSocketReconnect(handleReconnect);
+    const unsubscribeRealtimeRecovered = onRealtimeRecovered(handleReconnect);
 
     connectNotificationSocket(recipientId, accessToken);
     void syncFromServer(true);
@@ -232,6 +234,7 @@ export function useNotifications(
       requestEpochRef.current += 1;
       unsubscribeNotification();
       unsubscribeReconnect();
+      unsubscribeRealtimeRecovered();
     };
   }, [recipientId, accessToken, syncFromServer]);
 

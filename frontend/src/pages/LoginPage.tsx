@@ -79,8 +79,11 @@ export default function LoginPage() {
 
       <form className="login-form" onSubmit={handleSubmit}>
         <div>
-          <label>이메일</label>
+          <label htmlFor="login-email">이메일</label>
           <input
+            id="login-email"
+            type="email"
+            autoComplete="username"
             value={email}
             onChange={(event) => setEmail(event.target.value)}
             required
@@ -88,9 +91,11 @@ export default function LoginPage() {
         </div>
 
         <div>
-          <label>비밀번호</label>
+          <label htmlFor="login-password">비밀번호</label>
           <input
+            id="login-password"
             type="password"
+            autoComplete="current-password"
             value={password}
             onChange={(event) => setPassword(event.target.value)}
             required
@@ -112,7 +117,7 @@ export default function LoginPage() {
           {isSubmitting ? "로그인 중..." : "로그인"}
         </button>
 
-        {errorMessage && <p>{errorMessage}</p>}
+        {errorMessage && <p role="alert">{errorMessage}</p>}
       </form>
 
       <button

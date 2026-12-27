@@ -22,6 +22,7 @@ class SessionTransition:
     session_count: int
     revision: int = 0
     timestamp_ms: int | None = None
+    generation: int | None = None
 
 
 @dataclass(frozen=True)
@@ -29,6 +30,7 @@ class ExpiredTransition:
     user_id: int
     revision: int
     timestamp_ms: int
+    generation: int | None = None
 
 
 class PresenceStore(Protocol):
@@ -77,7 +79,16 @@ class PresenceStore(Protocol):
     def get_online_user_ids(self) -> set[int]:
         ...
 
+    def get_snapshot_metadata(
+        self,
+        user_ids: list[int] | None = None,
+    ) -> tuple[set[int], dict[int, int], int | None]:
+        ...
+
     def get_user_revision(self, user_id: int) -> int:
+        ...
+
+    def get_generation(self) -> int | None:
         ...
 
     def get_session_count(self, user_id: int) -> int:
@@ -253,9 +264,26 @@ class InMemoryPresenceStore:
                 uid for uid, sids in self._user_sessions.items() if len(sids) > 0
             }
 
+    def get_snapshot_metadata(
+        self,
+        user_ids: list[int] | None = None,
+    ) -> tuple[set[int], dict[int, int], int | None]:
+        with self._lock:
+            online_ids = {
+                uid for uid, sids in self._user_sessions.items() if len(sids) > 0
+            }
+            if user_ids is None:
+                revisions = dict(self._revisions)
+            else:
+                revisions = {uid: self._revisions.get(uid, 0) for uid in user_ids}
+            return online_ids, revisions, None
+
     def get_user_revision(self, user_id: int) -> int:
         with self._lock:
             return self._revisions.get(user_id, 0)
+
+    def get_generation(self) -> int | None:
+        return None
 
     def get_session_count(self, user_id: int) -> int:
         with self._lock:

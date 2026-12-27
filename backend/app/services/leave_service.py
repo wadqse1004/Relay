@@ -6,7 +6,10 @@ from sqlalchemy.orm import Session
 from app.models.approval_document import ApprovalDocument
 from app.models.approval_history import ApprovalHistory
 from app.models.approval_line import ApprovalLine
+from app.models.common_code import CommonCode
+from app.models.code_group import CodeGroup
 from app.models.leave_request import LeaveRequest
+from app.repositories import user_repository
 from app.repositories.approval_repository import (
     add_document,
     add_history,
@@ -45,6 +48,38 @@ def create_leave_request(
             raise HTTPException(
                 status_code=400,
                 detail="결재자는 중복 없이 1명 이상 지정해야 합니다.",
+            )
+
+        if user_id in request.approver_ids:
+            raise HTTPException(
+                status_code=400,
+                detail="신청자 본인을 결재자로 지정할 수 없습니다.",
+            )
+
+        active_approvers = user_repository.find_active_user_ids(
+            db, set(request.approver_ids)
+        )
+        if len(active_approvers) != len(request.approver_ids):
+            raise HTTPException(
+                status_code=400,
+                detail="유효하지 않거나 비활성화된 결재자가 포함되어 있습니다.",
+            )
+
+        valid_leave_type = (
+            db.query(CommonCode.id)
+            .join(CodeGroup, CodeGroup.id == CommonCode.group_id)
+            .filter(
+                CommonCode.id == request.leave_type_id,
+                CommonCode.is_active.is_(True),
+                CodeGroup.code == "LEAVE_TYPE",
+                CodeGroup.is_active.is_(True),
+            )
+            .first()
+        )
+        if valid_leave_type is None:
+            raise HTTPException(
+                status_code=400,
+                detail="유효하지 않은 휴가 유형입니다.",
             )
 
         # 1. 연차 잔액 조회 (FOR UPDATE)

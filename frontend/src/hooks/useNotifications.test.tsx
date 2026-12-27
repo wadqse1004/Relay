@@ -15,6 +15,7 @@ const mockMarkAllNotificationsRead = vi.fn();
 
 let capturedNotificationListener: ((n: NotificationItem) => void) | null = null;
 let capturedReconnectListener: (() => void) | null = null;
+let capturedRealtimeRecoveredListener: (() => void) | null = null;
 const mockConnectNotificationSocket = vi.fn();
 const mockDisconnectNotificationSocket = vi.fn();
 
@@ -45,6 +46,14 @@ vi.mock("../api/socket", () => ({
     return () => {
       if (capturedReconnectListener === listener) {
         capturedReconnectListener = null;
+      }
+    };
+  },
+  onRealtimeRecovered: (listener: () => void) => {
+    capturedRealtimeRecoveredListener = listener;
+    return () => {
+      if (capturedRealtimeRecoveredListener === listener) {
+        capturedRealtimeRecoveredListener = null;
       }
     };
   },
@@ -115,6 +124,7 @@ describe("useNotifications hook consistency and race conditions", () => {
     vi.clearAllMocks();
     capturedNotificationListener = null;
     capturedReconnectListener = null;
+    capturedRealtimeRecoveredListener = null;
   });
 
   it("uses server unread_count accurately even beyond 30 items and dedupes duplicate socket events", async () => {
@@ -267,5 +277,30 @@ describe("useNotifications hook consistency and race conditions", () => {
 
     expect(result.current.notifications.map((n) => n.id)).toEqual([20]);
     expect(result.current.unreadCount).toBe(1);
+  });
+
+  it("recovers missed notifications and unread_count on Redis recovery without Socket reconnect", async () => {
+    mockGetNotifications
+      .mockResolvedValueOnce([makeNotif(1)])
+      .mockResolvedValueOnce([makeNotif(50), makeNotif(1)]);
+    mockGetUnreadNotificationCount
+      .mockResolvedValueOnce({ unread_count: 1 })
+      .mockResolvedValueOnce({ unread_count: 2 });
+
+    const { result } = renderHook(() => useNotifications(2, "token-dev"));
+
+    await waitFor(() => {
+      expect(result.current.unreadCount).toBe(1);
+    });
+
+    // Redis outage -> recovery notice (Socket stayed connected, onSocketReconnect NOT called)
+    await act(async () => {
+      capturedRealtimeRecoveredListener?.();
+    });
+
+    await waitFor(() => {
+      expect(result.current.notifications.map((n) => n.id)).toEqual([50, 1]);
+      expect(result.current.unreadCount).toBe(2);
+    });
   });
 });

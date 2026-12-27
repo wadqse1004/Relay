@@ -247,6 +247,98 @@ class RedisPresenceStoreTest(unittest.TestCase):
                 presence_service.get_presence_snapshot(db, store=bad_store)
             self.assertEqual(ctx.exception.status_code, 503)
 
+    def test_06_physical_hash_expiry_orphan_cleanup_and_self_healing_sweep(self) -> None:
+        """
+        Day 28 Section 5.3:
+        session HASH가 sweeper 실행 전에 물리적으로 만료(DEL/PEXPIRE)되어도
+        sid_meta 보조 인덱스 및 자체 치유 sweep으로 user/instance/online 고아 키가 남지 않고
+        OFFLINE 전이가 정상 발생해야 한다.
+        """
+        t1 = self.store.add_session(2, "sid-hash-expired", instance_id="node-orphan")
+        self.assertTrue(t1.changed)
+        self.assertIsNotNone(t1.generation)
+
+        # 1) session HASH가 물리 만료되고 expiry score가 과거로 지난 상황 시뮬레이션
+        self.store.client.delete(f"{self.prefix}:presence:session:sid-hash-expired")
+        self.store.client.zadd(f"{self.prefix}:presence:expiry", {"sid-hash-expired": 1})
+
+        expired = self.store.sweep_expired()
+        self.assertEqual([e.user_id for e in expired], [2])
+        self.assertEqual(self.store.get_user_status(2), "OFFLINE")
+        self.assertEqual(
+            self.store.client.scard(f"{self.prefix}:presence:user:2:sessions"), 0
+        )
+        self.assertEqual(
+            self.store.client.scard(f"{self.prefix}:presence:instance:node-orphan"), 0
+        )
+        self.assertEqual(
+            self.store.client.sismember(f"{self.prefix}:presence:online", "2"), 0
+        )
+        self.assertIsNone(
+            self.store.client.hget(f"{self.prefix}:presence:sid_meta", "sid-hash-expired")
+        )
+
+        # 2) session HASH가 이미 만료된 상태에서 remove_session 호출 시에도 고아 인덱스 정리
+        self.store.add_session(3, "sid-rem-expired", instance_id="node-rem")
+        self.store.client.delete(f"{self.prefix}:presence:session:sid-rem-expired")
+        rem = self.store.remove_session(3, "sid-rem-expired", instance_id="node-rem")
+        self.assertTrue(rem.changed)
+        self.assertEqual(rem.current_status, "OFFLINE")
+        self.assertEqual(
+            self.store.client.scard(f"{self.prefix}:presence:instance:node-rem"), 0
+        )
+        self.assertEqual(
+            self.store.client.sismember(f"{self.prefix}:presence:online", "3"), 0
+        )
+
+        # 3) expiry ZSET 엔트리가 비정상 유실되어 online SET에만 잔류한 고아 사용자 자체 치유
+        self.store.add_session(2, "sid-missing-zset", instance_id="node-heal")
+        self.store.client.zrem(f"{self.prefix}:presence:expiry", "sid-missing-zset")
+        self.store.client.delete(f"{self.prefix}:presence:session:sid-missing-zset")
+        healed = self.store.sweep_expired()
+        self.assertEqual([e.user_id for e in healed], [2])
+        self.assertEqual(
+            self.store.client.sismember(f"{self.prefix}:presence:online", "2"), 0
+        )
+        self.assertEqual(
+            self.store.client.scard(f"{self.prefix}:presence:user:2:sessions"), 0
+        )
+        self.assertEqual(
+            self.store.client.scard(f"{self.prefix}:presence:instance:node-heal"), 0
+        )
+
+    def test_07_redis_generation_and_snapshot_metadata_across_restart(self) -> None:
+        """
+        Day 28 Section 5.5:
+        Redis 재시작 시 revision이 1로 초기화되더라도 generation이 단조 증가하여
+        이전 세대 지연 이벤트와 새 세대 이벤트를 명확히 구분하고,
+        get_presence_snapshot()이 사용자별 revision/generation을 N+1 없이 반환해야 한다.
+        """
+        t1 = self.store.add_session(2, "sid-gen-1", instance_id="node-a")
+        gen1 = t1.generation
+        self.assertIsNotNone(gen1)
+        self.assertEqual(t1.revision, 1)
+
+        with SessionLocal() as db:
+            snap1 = presence_service.get_presence_snapshot(
+                db, user_ids=[1, 2, 3], store=self.store
+            )
+            self.assertEqual(snap1["generation"], gen1)
+            by_uid = {item["user_id"]: item for item in snap1["items"]}
+            self.assertEqual(by_uid[2]["status"], "ONLINE")
+            self.assertEqual(by_uid[2]["revision"], 1)
+            self.assertEqual(by_uid[2]["generation"], gen1)
+
+        # Simulate Redis restart (all volatile keys wiped) after >=5ms
+        time.sleep(0.02)
+        self.store.reset()
+
+        t2 = self.store.add_session(2, "sid-gen-2", instance_id="node-a")
+        gen2 = t2.generation
+        self.assertIsNotNone(gen2)
+        self.assertGreater(gen2, gen1)
+        self.assertEqual(t2.revision, 1)
+
 
 if __name__ == "__main__":
     unittest.main()

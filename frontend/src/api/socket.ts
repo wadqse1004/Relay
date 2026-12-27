@@ -87,6 +87,7 @@ const chatChannelRemovedListeners = new Set<ChatChannelRemovedListener>();
 const chatReadListeners = new Set<ChatReadUpdatedListener>();
 const presenceUpdatedListeners = new Set<PresenceUpdatedListener>();
 const presenceStatusNoticeListeners = new Set<PresenceStatusNoticeListener>();
+const realtimeRecoveredListeners = new Set<SocketReconnectListener>();
 
 function setConnectionStatus(next: SocketConnectionStatus): void {
   if (connectionStatus === next) {
@@ -218,6 +219,13 @@ function ensureSocket(userId: number, accessToken: string): Socket {
   });
   presenceStatusNoticeListeners.forEach((listener) => {
     socket.on(PRESENCE_STATUS_EVENT, listener);
+  });
+  socket.on(PRESENCE_STATUS_EVENT, (notice: PresenceStatusNoticeEvent) => {
+    if (notice?.available) {
+      realtimeRecoveredListeners.forEach((listener) => {
+        listener();
+      });
+    }
   });
 
   socketInstance = socket;
@@ -534,5 +542,18 @@ export function onPresenceStatusNotice(
     if (presenceStatusNoticeListeners.delete(listener) && socketInstance) {
       socketInstance.off(PRESENCE_STATUS_EVENT, listener);
     }
+  };
+}
+
+/**
+ * Socket 연결 자체는 유지된 상태에서 Redis Pub/Sub / Presence 저장소가 장애 후 복구되었을 때
+ * (presence:status { available: true }) 채팅·알림·Presence가 공통으로 누락 상태를 재동기화하도록 호출된다.
+ */
+export function onRealtimeRecovered(
+  listener: SocketReconnectListener
+): () => void {
+  realtimeRecoveredListeners.add(listener);
+  return () => {
+    realtimeRecoveredListeners.delete(listener);
   };
 }

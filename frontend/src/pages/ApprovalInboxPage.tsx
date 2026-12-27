@@ -32,6 +32,7 @@ export default function ApprovalInboxPage() {
 
   const [comment, setComment] = useState("");
   const [isLoading, setIsLoading] = useState(true);
+  const [isProcessing, setIsProcessing] = useState(false);
 
   const [errorMessage, setErrorMessage] = useState("");
   const [successMessage, setSuccessMessage] = useState("");
@@ -82,10 +83,11 @@ export default function ApprovalInboxPage() {
   };
 
   const handleApprove = async () => {
-    if (!selectedItem) {
+    if (!selectedItem || isProcessing) {
       return;
     }
 
+    setIsProcessing(true);
     try {
       setErrorMessage("");
       setSuccessMessage("");
@@ -104,14 +106,17 @@ export default function ApprovalInboxPage() {
       setErrorMessage(
         extractErrorMessage(error, "승인 처리에 실패했습니다.")
       );
+    } finally {
+      setIsProcessing(false);
     }
   };
 
   const handleReject = async () => {
-    if (!selectedItem) {
+    if (!selectedItem || isProcessing) {
       return;
     }
 
+    setIsProcessing(true);
     try {
       setErrorMessage("");
       setSuccessMessage("");
@@ -130,6 +135,8 @@ export default function ApprovalInboxPage() {
       setErrorMessage(
         extractErrorMessage(error, "반려 처리에 실패했습니다.")
       );
+    } finally {
+      setIsProcessing(false);
     }
   };
 
@@ -147,10 +154,16 @@ export default function ApprovalInboxPage() {
         <div className="approval-message">결재함을 불러오는 중입니다.</div>
       )}
 
-      {errorMessage && <div className="approval-error">{errorMessage}</div>}
+      {errorMessage && (
+        <div className="approval-error" role="alert">
+          {errorMessage}
+        </div>
+      )}
 
       {successMessage && (
-        <div className="approval-success">{successMessage}</div>
+        <div className="approval-success" role="status">
+          {successMessage}
+        </div>
       )}
 
       {!isLoading && items.length === 0 && (
@@ -281,16 +294,18 @@ export default function ApprovalInboxPage() {
               type="button"
               className="approval-reject-button"
               onClick={handleReject}
+              disabled={isProcessing}
             >
-              반려
+              {isProcessing ? "처리 중..." : "반려"}
             </button>
 
             <button
               type="button"
               className="approval-approve-button"
               onClick={handleApprove}
+              disabled={isProcessing}
             >
-              승인
+              {isProcessing ? "처리 중..." : "승인"}
             </button>
           </div>
         </div>

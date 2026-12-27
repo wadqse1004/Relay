@@ -48,6 +48,7 @@ const chatUnreadSyncListeners = new Set<(event: ChatUnreadSyncEvent) => void>();
 const chatRemovedListeners = new Set<(event: ChatChannelRemovedEvent) => void>();
 const chatReadListeners = new Set<(event: ChatReadUpdatedEvent) => void>();
 const reconnectListeners = new Set<() => void>();
+const realtimeRecoveredListeners = new Set<() => void>();
 const statusListeners = new Set<(status: SocketConnectionStatus) => void>();
 
 let mockCurrentUser: {
@@ -177,6 +178,12 @@ vi.mock("../api/socket", () => ({
       reconnectListeners.delete(cb);
     };
   },
+  onRealtimeRecovered: (cb: () => void) => {
+    realtimeRecoveredListeners.add(cb);
+    return () => {
+      realtimeRecoveredListeners.delete(cb);
+    };
+  },
 }));
 
 function emitChatMessage(msg: MessageItem) {
@@ -299,6 +306,7 @@ describe("ChatPage", () => {
     chatRemovedListeners.clear();
     chatReadListeners.clear();
     reconnectListeners.clear();
+    realtimeRecoveredListeners.clear();
     statusListeners.clear();
 
     mockCurrentUser = {
@@ -1106,5 +1114,115 @@ describe("ChatPage", () => {
       expect(screen.getByText("채널2 메시지")).toBeTruthy();
     });
     expect(screen.queryByLabelText("스레드 패널")).toBeNull();
+  });
+
+  it("recovers missed chat messages, edits, deletes, reactions, and channel unread counts when Redis recovers without Socket reconnect", async () => {
+    const ch1Initial = makeChannel(1, { name: "복구-채널", unread_count: 0 });
+    const ch2Initial = makeChannel(2, { name: "다른-채널", unread_count: 0 });
+    const ch2AfterOutage = makeChannel(2, { name: "다른-채널", unread_count: 2 });
+
+    const m1 = makeMessage(100, 1, "장애 전 원본");
+    const m2 = makeMessage(101, 1, "삭제될 메시지");
+    const m1Edited = makeMessage(100, 1, "장애 중 수정됨", {
+      is_edited: true,
+      edited_at: "2026-12-27T01:02:00Z",
+      reactions: [{ emoji: "👍", count: 1, reacted_by_me: false }],
+    });
+    const m2Deleted = makeMessage(101, 1, "", {
+      is_deleted: true,
+      deleted_at: "2026-12-27T01:03:00Z",
+    });
+    const m3Missed = makeMessage(102, 1, "장애 중 DB 저장된 신규 메시지", {
+      sender_id: 2,
+      sender_name: "김개발",
+    });
+
+    let recoveredPhase = false;
+    mockGetChannels.mockImplementation(async () =>
+      recoveredPhase ? [ch1Initial, ch2AfterOutage] : [ch1Initial, ch2Initial]
+    );
+    mockGetChannel.mockResolvedValue(ch1Initial);
+    mockGetChannelMembers.mockResolvedValue([makeMember(3, 1)]);
+    mockGetChannelMessages.mockImplementation(
+      async (_cid: number, params?: { ids?: number[] }) => {
+        if (params?.ids) {
+          return {
+            items: [m1Edited, m2Deleted],
+            next_cursor: null,
+            has_more: false,
+          };
+        }
+        return {
+          items: recoveredPhase ? [m1Edited, m2Deleted, m3Missed] : [m1, m2],
+          next_cursor: null,
+          has_more: false,
+        };
+      }
+    );
+
+    render(<ChatPage />);
+
+    await waitFor(() => {
+      expect(screen.getByText("장애 전 원본")).toBeTruthy();
+      expect(screen.getByText("삭제될 메시지")).toBeTruthy();
+    });
+
+    // Simulate Redis outage followed by recovery (Socket itself NEVER disconnected!)
+    recoveredPhase = true;
+    await act(async () => {
+      realtimeRecoveredListeners.forEach((cb) => cb());
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText("장애 중 수정됨")).toBeTruthy();
+      expect(screen.queryByText("삭제될 메시지")).toBeNull();
+      expect(screen.getByText("삭제된 메시지입니다.")).toBeTruthy();
+      expect(screen.getByText("장애 중 DB 저장된 신규 메시지")).toBeTruthy();
+      expect(screen.getByLabelText("👍 리액션 1개")).toBeTruthy();
+      expect(screen.getByLabelText("미읽음 2건")).toBeTruthy();
+    });
+  });
+
+  it("evicts user from active channel if kicked during Redis outage upon realtime recovery", async () => {
+    const ch1 = makeChannel(1, { name: "강퇴-대상-비공개", channel_type: "PRIVATE" });
+    const ch2 = makeChannel(2, { name: "유지-채널" });
+    let kickedDuringOutage = false;
+
+    mockGetChannels.mockImplementation(async () =>
+      kickedDuringOutage ? [ch2] : [ch1, ch2]
+    );
+    mockGetChannel.mockImplementation(async (cid: number) =>
+      cid === 1 ? ch1 : ch2
+    );
+    mockGetChannelMembers.mockResolvedValue([makeMember(3, 1)]);
+    mockGetChannelMessages.mockImplementation(async (cid: number) => ({
+      items: [
+        makeMessage(
+          cid === 1 ? 200 : 201,
+          cid,
+          cid === 1 ? "비공개 메시지" : "유지 채널 메시지"
+        ),
+      ],
+      next_cursor: null,
+      has_more: false,
+    }));
+
+    render(<ChatPage />);
+    await waitFor(() => {
+      expect(screen.getByText("비공개 메시지")).toBeTruthy();
+    });
+
+    // Kicked during Redis outage -> recovery detects channel 1 is no longer in joined list
+    kickedDuringOutage = true;
+    await act(async () => {
+      realtimeRecoveredListeners.forEach((cb) => cb());
+    });
+
+    await waitFor(() => {
+      expect(
+        screen.getByText("채널 접근 권한이 변경되어 실시간 연결이 해제되었습니다.")
+      ).toBeTruthy();
+      expect(screen.queryByText("비공개 메시지")).toBeNull();
+    });
   });
 });

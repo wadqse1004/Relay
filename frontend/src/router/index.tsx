@@ -1,19 +1,36 @@
+import { Suspense, type ReactNode } from "react";
 import { createBrowserRouter } from "react-router-dom";
 
 import ProtectedRoute from "../components/ProtectedRoute";
 import MainLayout from "../layouts/MainLayout";
-import ApprovalInboxPage from "../pages/ApprovalInboxPage";
-import ChatPage from "../pages/ChatPage";
-import ComingSoonPage from "../pages/ComingSoonPage";
-import DashboardPage from "../pages/DashboardPage";
-import IssuesPage from "../pages/IssuesPage";
-import LeavePage from "../pages/LeavePage";
-import LoginPage from "../pages/LoginPage";
+import {
+  ApprovalInboxPage,
+  ChatPage,
+  ComingSoonPage,
+  DashboardPage,
+  IssuesPage,
+  LeavePage,
+  LoginPage,
+} from "./lazyPages";
+
+function withRouteSuspense(element: ReactNode) {
+  return (
+    <Suspense
+      fallback={
+        <div className="auth-loading-screen" role="status" aria-live="polite">
+          화면을 불러오는 중입니다...
+        </div>
+      }
+    >
+      {element}
+    </Suspense>
+  );
+}
 
 export const router = createBrowserRouter([
   {
     path: "/login",
-    element: <LoginPage />,
+    element: withRouteSuspense(<LoginPage />),
   },
   {
     path: "/",
@@ -25,27 +42,27 @@ export const router = createBrowserRouter([
     children: [
       {
         index: true,
-        element: <DashboardPage />,
+        element: withRouteSuspense(<DashboardPage />),
       },
       {
         path: "/leave",
-        element: <LeavePage />,
+        element: withRouteSuspense(<LeavePage />),
       },
       {
         path: "/approvals",
-        element: <ApprovalInboxPage />,
+        element: withRouteSuspense(<ApprovalInboxPage />),
       },
       {
         path: "/issues",
-        element: <IssuesPage />,
+        element: withRouteSuspense(<IssuesPage />),
       },
       {
         path: "/chat",
-        element: <ChatPage />,
+        element: withRouteSuspense(<ChatPage />),
       },
       {
         path: "/users",
-        element: (
+        element: withRouteSuspense(
           <ComingSoonPage
             title="임직원 관리 (준비 중)"
             description="임직원 관리 기능은 MVP 이후 단계(Backlog)에서 제공될 예정입니다."
@@ -54,7 +71,7 @@ export const router = createBrowserRouter([
       },
       {
         path: "/departments",
-        element: (
+        element: withRouteSuspense(
           <ComingSoonPage
             title="부서 관리 (준비 중)"
             description="부서 관리 기능은 MVP 이후 단계(Backlog)에서 제공될 예정입니다."

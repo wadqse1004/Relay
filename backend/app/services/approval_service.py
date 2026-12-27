@@ -119,7 +119,7 @@ def create_approval_document(
 
         raise HTTPException(
             status_code=500,
-            detail=str(e),
+            detail="결재문서 생성 처리 중 오류가 발생했습니다.",
         )
 
 

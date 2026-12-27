@@ -24,17 +24,36 @@ export function mergePresenceSnapshot(
   socketEventTimestamps: ReadonlyMap<number, number>
 ): Record<number, UserPresence> {
   const snapshotMs = parseIsoMs(snapshot.server_time);
+  const snapshotGen = snapshot.generation ?? null;
   const next: Record<number, UserPresence> = {};
 
   for (const item of snapshot.items) {
     const existing = current[item.user_id];
     const lastSocketMs = socketEventTimestamps.get(item.user_id) ?? 0;
+    const itemGen = item.generation ?? snapshotGen;
+
+    const existingIsNewerGeneration =
+      existing?.generation != null &&
+      itemGen != null &&
+      existing.generation > itemGen;
+    const snapshotIsNewerGeneration =
+      existing?.generation != null &&
+      itemGen != null &&
+      itemGen > existing.generation;
+    const sameGenerationHigherSocketRev =
+      existing?.generation != null &&
+      itemGen != null &&
+      existing.generation === itemGen &&
+      existing.revision != null &&
+      item.revision != null &&
+      existing.revision > item.revision;
 
     if (
       existing &&
-      lastSocketMs > 0 &&
-      snapshotMs > 0 &&
-      lastSocketMs > snapshotMs
+      !snapshotIsNewerGeneration &&
+      (existingIsNewerGeneration ||
+        sameGenerationHigherSocketRev ||
+        (lastSocketMs > 0 && snapshotMs > 0 && lastSocketMs > snapshotMs))
     ) {
       next[item.user_id] = existing;
       continue;
@@ -46,6 +65,7 @@ export function mergePresenceSnapshot(
       last_seen_at: item.status === "ONLINE" ? null : item.last_seen_at,
       updated_at: snapshot.server_time,
       revision: item.revision ?? existing?.revision ?? null,
+      generation: itemGen ?? existing?.generation ?? null,
     };
   }
 
@@ -84,27 +104,54 @@ export function applyPresenceUpdatedEvent(
     parseIsoMs(existing?.updated_at)
   );
 
-  // 동일/이전 시각의 낮은 revision 이벤트는 지연 도착 이벤트로 간주하여 무시
-  if (
-    existing?.revision != null &&
-    event.revision != null &&
-    event.revision < existing.revision &&
-    eventMs <= prevEventMs
-  ) {
-    return current;
-  }
-
-  // revision 정보가 없거나 동일/낮은 경우 이전 시각 이벤트 무시
-  if (
-    prevEventMs > 0 &&
-    eventMs < prevEventMs &&
-    !(
+  // Redis generation(세대) 구분: 이전 세대의 지연 이벤트는 무조건 무시하고,
+  // 새 세대(Redis 재시작 이후) 이벤트는 revision이 1로 초기화되었더라도 수용한다.
+  if (existing?.generation != null && event.generation != null) {
+    if (event.generation < existing.generation) {
+      return current;
+    }
+    if (event.generation === existing.generation) {
+      if (
+        existing.revision != null &&
+        event.revision != null &&
+        event.revision < existing.revision
+      ) {
+        return current;
+      }
+      if (
+        prevEventMs > 0 &&
+        eventMs < prevEventMs &&
+        !(
+          existing.revision != null &&
+          event.revision != null &&
+          event.revision > existing.revision
+        )
+      ) {
+        return current;
+      }
+    }
+  } else {
+    // generation이 없는 경우(InMemory 모드 또는 구버전 payload): revision + updated_at 기반 방어
+    if (
       existing?.revision != null &&
       event.revision != null &&
-      event.revision > existing.revision
-    )
-  ) {
-    return current;
+      event.revision < existing.revision &&
+      eventMs <= prevEventMs
+    ) {
+      return current;
+    }
+
+    if (
+      prevEventMs > 0 &&
+      eventMs < prevEventMs &&
+      !(
+        existing?.revision != null &&
+        event.revision != null &&
+        event.revision > existing.revision
+      )
+    ) {
+      return current;
+    }
   }
 
   const normalizedLastSeen =
@@ -114,7 +161,8 @@ export function applyPresenceUpdatedEvent(
     existing &&
     existing.status === event.status &&
     existing.last_seen_at === normalizedLastSeen &&
-    (event.revision == null || existing.revision === event.revision)
+    (event.revision == null || existing.revision === event.revision) &&
+    (event.generation == null || existing.generation === event.generation)
   ) {
     if (eventMs > prevEventMs) {
       socketEventTimestamps.set(event.user_id, eventMs);
@@ -132,6 +180,7 @@ export function applyPresenceUpdatedEvent(
       last_seen_at: normalizedLastSeen,
       updated_at: event.updated_at ?? event.last_seen_at ?? null,
       revision: event.revision ?? existing?.revision ?? null,
+      generation: event.generation ?? existing?.generation ?? null,
     },
   };
 }

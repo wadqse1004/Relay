@@ -42,6 +42,7 @@ export default function LeavePage() {
   const [approverOptions, setApproverOptions] = useState<IssueUserOption[]>([]);
 
   const [isLoading, setIsLoading] = useState(true);
+  const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState("");
   const [successMessage, setSuccessMessage] = useState("");
 
@@ -133,6 +134,9 @@ export default function LeavePage() {
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (isSubmitting) {
+      return;
+    }
 
     setErrorMessage("");
     setSuccessMessage("");
@@ -152,6 +156,7 @@ export default function LeavePage() {
       return;
     }
 
+    setIsSubmitting(true);
     try {
       const payload: LeaveRequestCreate = {
         leave_type_id: leaveTypeId,
@@ -184,6 +189,8 @@ export default function LeavePage() {
       setErrorMessage(
         extractErrorMessage(error, "연차 신청에 실패했습니다.")
       );
+    } finally {
+      setIsSubmitting(false);
     }
   };
 
@@ -346,14 +353,24 @@ export default function LeavePage() {
             </label>
           </div>
 
-          {errorMessage && <div className="leave-error">{errorMessage}</div>}
-
-          {successMessage && (
-            <div className="leave-success">{successMessage}</div>
+          {errorMessage && (
+            <div className="leave-error" role="alert">
+              {errorMessage}
+            </div>
           )}
 
-          <button type="submit" className="leave-submit-button">
-            신청하기
+          {successMessage && (
+            <div className="leave-success" role="status">
+              {successMessage}
+            </div>
+          )}
+
+          <button
+            type="submit"
+            className="leave-submit-button"
+            disabled={isSubmitting || isLoading}
+          >
+            {isSubmitting ? "신청 중..." : "신청하기"}
           </button>
         </form>
       </div>

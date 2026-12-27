@@ -180,14 +180,17 @@ class RelayAsyncRedisManager(socketio.AsyncRedisManager):
                             self.server.logger.exception(
                                 "Handler error in pubsub listening thread"
                             )
-                self.server.logger.error("pubsub listen() exited unexpectedly")
-                break
+                self.server.logger.warning(
+                    "pubsub listen() exited unexpectedly; retrying after backoff"
+                )
+                await asyncio.sleep(1.0)
             except asyncio.CancelledError:
                 break
             except Exception:
                 self.server.logger.exception(
                     "Unexpected Error in pubsub listening thread"
                 )
+                await asyncio.sleep(1.0)
 
 
 def _create_socketio_server() -> socketio.AsyncServer:
@@ -292,12 +295,12 @@ async def emit_presence_updated(
 async def emit_presence_status_notice(available: bool) -> None:
     """
     Redis 장애 감지 또는 복구 시 현재 연결된 로컬 클라이언트에
-    Presence 가용 상태(available=False -> UNKNOWN, available=True -> REST 재조회 트리거)를 알린다.
+    실시간/Presence 가용 상태(available=False -> UNKNOWN, available=True -> REST 재동기화 트리거)를 알린다.
     """
     try:
         await sio.emit(
             PRESENCE_STATUS_EVENT,
-            {"available": available},
+            {"available": available, "scope": "realtime"},
             room=PRESENCE_ROOM,
         )
     except Exception as exc:
@@ -308,19 +311,30 @@ async def emit_presence_status_notice(available: bool) -> None:
         )
 
 
+def _sync_cleanup_presence_for_sid(
+    sid: str,
+    user_id: int | None,
+) -> dict | None:
+    with SessionLocal() as db:
+        return presence_service.handle_user_disconnected(
+            db=db,
+            sid=sid,
+            user_id=user_id,
+            instance_id=settings.resolved_instance_id,
+        )
+
+
 async def _cleanup_presence_for_sid(
     sid: str,
     user_id: int | None = None,
 ) -> None:
     _local_sessions.pop(sid, None)
     try:
-        with SessionLocal() as db:
-            payload = presence_service.handle_user_disconnected(
-                db=db,
-                sid=sid,
-                user_id=user_id,
-                instance_id=settings.resolved_instance_id,
-            )
+        payload = await asyncio.to_thread(
+            _sync_cleanup_presence_for_sid,
+            sid,
+            user_id,
+        )
     except PresenceStoreUnavailableError as exc:
         logger.warning(
             "presence disconnect skipped (store unavailable) sid=%s user_id=%s error=%s",
@@ -556,11 +570,14 @@ async def _disconnect_expired_room_sessions(
 
     inactive_uids: set[int] = set()
     if check_user_active and user_ids_to_check:
-        with SessionLocal() as db:
-            for uid in user_ids_to_check:
-                user = user_repository.find_by_id(db, uid)
-                if user is None or not user.is_active:
-                    inactive_uids.add(uid)
+        def _fetch_active_uids(uids: set[int]) -> set[int]:
+            with SessionLocal() as db:
+                return user_repository.find_active_user_ids(db, uids)
+
+        active_uids = await asyncio.to_thread(
+            _fetch_active_uids, user_ids_to_check
+        )
+        inactive_uids = user_ids_to_check - active_uids
 
     for sid, session in sessions_by_sid.items():
         uid = _parse_positive_int(session.get("user_id"))
@@ -646,10 +663,16 @@ async def _guard_local_room_before_delivery(room: object) -> None:
     if channel_id is not None:
         if not list(sio.manager.get_participants("/", room)):
             return
-        with SessionLocal() as db:
-            active_member_ids = set(
-                channel_repository.find_active_member_user_ids(db, channel_id)
-            )
+
+        def _fetch_active_channel_members(cid: int) -> set[int]:
+            with SessionLocal() as db:
+                return set(
+                    channel_repository.find_active_member_user_ids(db, cid)
+                )
+
+        active_member_ids = await asyncio.to_thread(
+            _fetch_active_channel_members, channel_id
+        )
         await _prune_unauthorized_channel_room_sessions(room, active_member_ids)
         return
 
@@ -851,18 +874,25 @@ async def emit_chat_read_updated(
 async def _presence_heartbeat_loop() -> None:
     """
     Redis 모드에서 현재 인스턴스가 실제로 소유 중인 유효 Socket 세션의 TTL만 주기적으로 갱신한다.
-    - JWT 만료 또는 DB 비활성 사용자는 갱신하지 않고 즉시 disconnect한다.
+    - JWT 만료 또는 DB 비활성 사용자는 단일 배치 조회(N+1 방지)로 확인 후 즉시 disconnect한다.
     - Heartbeat마다 PostgreSQL UPDATE를 실행하지 않는다.
-    - Redis 장애 감지 시 클라이언트에 available=False(UNKNOWN) 통지, 복구 시 로컬 세션 재등록 및 available=True 통지.
+    - 동기 Redis/DB 호출은 asyncio.to_thread로 오프로딩하여 이벤트 루프 블로킹을 방지한다.
+    - Redis 장애 감지 시 클라이언트에 available=False(UNKNOWN) 통지,
+      복구 시 로컬 세션 재등록 및 available=True(실시간 전체 재동기화) 통지.
     """
     interval = max(1, settings.presence_heartbeat_interval_seconds)
     was_unavailable = False
+
+    def _fetch_active_uids(uids: set[int]) -> set[int]:
+        with SessionLocal() as db:
+            return user_repository.find_active_user_ids(db, uids)
 
     while True:
         try:
             await asyncio.sleep(interval)
             store = get_presence_store()
-            if not store.ping():
+            is_alive = await asyncio.to_thread(store.ping)
+            if not is_alive:
                 if not was_unavailable:
                     was_unavailable = True
                     logger.warning("redis presence store detected unavailable in heartbeat loop")
@@ -877,42 +907,56 @@ async def _presence_heartbeat_loop() -> None:
             now = time.time()
             snapshot_sids = list(_local_sessions.items())
             if snapshot_sids:
-                with SessionLocal() as db:
-                    for sid, (uid, token_exp) in snapshot_sids:
-                        if now >= token_exp:
-                            logger.info(
-                                "heartbeat disconnecting expired session user_id=%s sid=%s",
-                                uid,
-                                sid,
-                            )
-                            await _cleanup_presence_for_sid(sid, user_id=uid)
-                            await sio.disconnect(sid)
-                            continue
+                candidate_uids: set[int] = set()
+                expired_entries: list[tuple[str, int]] = []
+                live_entries: list[tuple[str, int]] = []
+                for sid, (uid, token_exp) in snapshot_sids:
+                    if now >= token_exp:
+                        expired_entries.append((sid, uid))
+                    else:
+                        live_entries.append((sid, uid))
+                        candidate_uids.add(uid)
 
-                        user = user_repository.find_by_id(db, uid)
-                        if user is None or not user.is_active:
-                            logger.info(
-                                "heartbeat disconnecting inactive user user_id=%s sid=%s",
-                                uid,
-                                sid,
-                            )
-                            await _cleanup_presence_for_sid(sid, user_id=uid)
-                            await sio.disconnect(sid)
-                            continue
+                for sid, uid in expired_entries:
+                    logger.info(
+                        "heartbeat disconnecting expired session user_id=%s sid=%s",
+                        uid,
+                        sid,
+                    )
+                    await _cleanup_presence_for_sid(sid, user_id=uid)
+                    await sio.disconnect(sid)
 
-                        try:
-                            payload = presence_service.renew_local_session(
-                                sid=sid,
-                                user_id=uid,
-                                instance_id=settings.resolved_instance_id,
-                                store=store,
-                            )
-                            if payload is not None:
-                                await emit_presence_updated(payload)
-                        except PresenceStoreUnavailableError:
-                            was_unavailable = True
-                            await emit_presence_status_notice(available=False)
-                            break
+                active_uids = (
+                    await asyncio.to_thread(_fetch_active_uids, candidate_uids)
+                    if candidate_uids
+                    else set()
+                )
+
+                for sid, uid in live_entries:
+                    if uid not in active_uids:
+                        logger.info(
+                            "heartbeat disconnecting inactive user user_id=%s sid=%s",
+                            uid,
+                            sid,
+                        )
+                        await _cleanup_presence_for_sid(sid, user_id=uid)
+                        await sio.disconnect(sid)
+                        continue
+
+                    try:
+                        payload = await asyncio.to_thread(
+                            presence_service.renew_local_session,
+                            sid=sid,
+                            user_id=uid,
+                            instance_id=settings.resolved_instance_id,
+                            store=store,
+                        )
+                        if payload is not None:
+                            await emit_presence_updated(payload)
+                    except PresenceStoreUnavailableError:
+                        was_unavailable = True
+                        await emit_presence_status_notice(available=False)
+                        break
 
             if recovered and not was_unavailable:
                 await emit_presence_status_notice(available=True)
@@ -930,11 +974,14 @@ async def _presence_sweep_loop() -> None:
     """
     interval = max(1, settings.presence_sweep_interval_seconds)
 
+    def _run_sweep() -> list[dict]:
+        with SessionLocal() as db:
+            return presence_service.sweep_expired_sessions(db)
+
     while True:
         try:
             await asyncio.sleep(interval)
-            with SessionLocal() as db:
-                payloads = presence_service.sweep_expired_sessions(db)
+            payloads = await asyncio.to_thread(_run_sweep)
             for payload in payloads:
                 await emit_presence_updated(payload)
         except asyncio.CancelledError:

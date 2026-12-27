@@ -418,13 +418,29 @@
 - [x] Frontend `PresenceProvider`/`presenceState.ts` 분산 `revision` 역순 방어 및 Socket 유지 중 Redis 장애 `UNKNOWN`/복구 재동기화 반영
 - [x] 실제 Redis + 독립 2개 Backend 프로세스 테스트(`test_redis_presence.py`, `test_distributed_socketio.py`, 총 Backend 57/57), Frontend(39/39), 2-Backend + 2-Chrome 멀티 인스턴스 E2E(`test_distributed_e2e.py`) 및 기존 5종 E2E 전체 회귀 검증 완료
 
+## Day 28 — Collaboration Integration & Stabilization
+
+- [x] 전체 코드·DB·Redis·문서·의존성 점검 및 P0/P1/P2 분류 완료
+- [x] **[P0] Redis 장애 중 Socket 유지 상태 복구 경로 통합**: `presence:status {available: true, scope: "realtime"}` 기반 `onRealtimeRecovered`로 `ChatPage`(신규·수정·삭제·리액션·스레드·채널 `unread_count`·강퇴 감지)·`useNotifications`(알림·`unread_count`)·`PresenceProvider`(Snapshot)가 브라우저 새로고침 없이 자동 복구되도록 구현 및 `RelayAsyncRedisManager._thread()` 재시도 보강
+- [x] **[P0] Redis 세션 HASH 물리 만료 고아 키 정리**: `{prefix}:presence:sid_meta` 보조 인덱스 및 `_SWEEP_EXPIRED_LUA` 자체 치유 패스 추가로 `session:{sid}` `PEXPIRE` 만료 이후에도 `user:{uid}:sessions`/`instance:{inst}`/`online` 고아 잔류 차단
+- [x] **[P0] Redis 재시작 `generation` 세대 구분 + Snapshot `revision`**: `{prefix}:presence:generation` (`SETNX`) 및 단일 Lua Snapshot 메타 조회(`get_snapshot_metadata`)로 Redis 재시작·시계 오차 상황의 지연 이벤트 역행 차단
+- [x] **[P0] 5건 초과 커밋 역전 복구 보강**: `ChatPage` Redis 복구 시 authoritative 최신 페이지(`limit=30`) 우선 조회 + `after_id` 브리징 + `ids` 일괄 동기화 적용 및 재현/회귀 테스트 추가
+- [x] **[P0] API 보안 하드닝**: `approval_service.create_approval_document` 500 예외 원문(`str(e)`) 마스킹, `leave_service.create_leave_request` `LEAVE_TYPE` 유효성·활성 결재자·셀프 결재 차단(`400`) 검증 추가
+- [x] **[P1] Backend N+1 & 이벤트 루프 블로킹 개선**: `user_repository.find_active_user_ids` 배치 조회 도입 및 `socketio_server.py` 동기 Redis/DB 호출 `asyncio.to_thread` 오프로딩
+- [x] **[P1] UI/UX & 번들 최적화**: `LeavePage`/`ApprovalInboxPage` 중복 제출 방지 및 접근성(`role="alert"/"status"`, `LoginPage` `htmlFor`/`id`) 보강, 라우트 기반 `React.lazy`/`Suspense` 코드 스플리팅으로 메인 번들 `515.03 kB → 438.08 kB` (Vite 500 kB 경고 해소)
+- [x] **[P1] Frontend 의존성 보안 패치**: Major 변경 없이 `npm audit fix` 적용으로 17건 취약점(Critical 2, High 5, Moderate 10) → 0건 해소
+- [x] DB 스키마·문서 정합성 검증(`users.last_seen_at` 실제 `TIMESTAMP` UTC 확인 및 DDL/Seed 순차 초기화 가이드 반영)
+- [x] 전체 회귀 및 신규 통합 테스트 통과: Backend **63/63 PASS**, Frontend **43/43 PASS** (`lint`/`build` PASS), E2E **7/7 스위트 PASS** (신규 `tests/e2e/test_collaboration_integration_e2e.py` Scenarios A–E 포함)
+
 ## Backlog (Post-MVP)
 
-- [ ] Day 28: 성능·보안·통합 안정화 및 운영 준비 점검
-- [ ] Day 29: 전체 서비스 Docker Compose + Nginx Load Balancer (WebSocket Upgrade, Sticky Session) 운영 배포 구성
+- [ ] Day 29: 전체 서비스 Docker Compose + Nginx Load Balancer (WebSocket Upgrade, Sticky Session, `TZ=UTC`) 배포 구성
+- [ ] Day 30: CI/CD 파이프라인 및 격리된 테스트 DB 자동 초기화 구성
+- [ ] Day 31: 최종 문서 정비, 데모 시나리오 및 릴리스 체크리스트
+- [ ] **[운영 배포 전 필수 보안 백로그]** Refresh Token + Rotation, `HttpOnly; Secure; SameSite` 쿠키 인증(CSRF 방어 포함), 로그아웃 서버 측 토큰 폐기 정책, `passlib 1.7.4`/`bcrypt 4.3` 경고 해소
 - [ ] DIRECT / DM 채널, 파일 첨부, 메시지 전문 검색, 관리자 강제 메시지 삭제, 스레드 전용 읽음 포인터/알림 구독, 채팅 멘션 알림
 - [ ] `/users` 임직원 관리 CRUD / `/departments` 부서 관리 CRUD
-- [ ] Refresh Token Rotation / Mention 영속 테이블 / 메시지 수정 원문 감사 이력 / Redis Cluster·Sentinel 검토
+- [ ] Mention 영속 테이블 / 메시지 수정 원문 감사 이력 / Redis Cluster·Sentinel 고가용성 / `ChatPage.tsx` 추가 커스텀 훅 분리
 
 
 

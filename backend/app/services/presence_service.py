@@ -88,6 +88,7 @@ def handle_user_connected(
         "last_seen_at": None,
         "updated_at": now_iso,
         "revision": transition.revision,
+        "generation": transition.generation,
     }
 
 
@@ -138,6 +139,7 @@ def handle_user_disconnected(
         "last_seen_at": event_iso,
         "updated_at": event_iso,
         "revision": transition.revision,
+        "generation": transition.generation,
     }
 
 
@@ -167,6 +169,7 @@ def renew_local_session(
         "last_seen_at": None,
         "updated_at": now_iso,
         "revision": transition.revision,
+        "generation": transition.generation,
     }
 
 
@@ -204,6 +207,7 @@ def sweep_expired_sessions(
                 "last_seen_at": event_iso,
                 "updated_at": event_iso,
                 "revision": item.revision,
+                "generation": item.generation,
             }
         )
 
@@ -217,20 +221,23 @@ def get_presence_snapshot(
 ) -> dict:
     active_store = store or get_presence_store()
 
-    try:
-        online_ids = active_store.get_online_user_ids()
-    except PresenceStoreUnavailableError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Presence 저장소(Redis)에 일시적으로 연결할 수 없습니다.",
-        ) from exc
-
     deduped_ids = (
         list(dict.fromkeys(user_ids))[:MAX_BATCH_USER_IDS]
         if user_ids is not None
         else None
     )
     rows = presence_repository.find_active_users_last_seen(db, deduped_ids)
+    target_uids = [uid for uid, _ in rows]
+
+    try:
+        online_ids, revisions, generation = active_store.get_snapshot_metadata(
+            target_uids
+        )
+    except PresenceStoreUnavailableError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Presence 저장소(Redis)에 일시적으로 연결할 수 없습니다.",
+        ) from exc
 
     items = []
     for uid, db_last_seen in rows:
@@ -240,12 +247,15 @@ def get_presence_snapshot(
                 "user_id": uid,
                 "status": "ONLINE" if is_online else "OFFLINE",
                 "last_seen_at": None if is_online else format_utc_iso(db_last_seen),
+                "revision": revisions.get(uid, 0),
+                "generation": generation,
             }
         )
 
     return {
         "items": items,
         "server_time": format_utc_iso(datetime.now(timezone.utc)),
+        "generation": generation,
     }
 
 
@@ -266,6 +276,7 @@ def get_user_presence(
     try:
         is_online = active_store.get_user_status(uid) == "ONLINE"
         rev = active_store.get_user_revision(uid)
+        generation = active_store.get_generation()
     except PresenceStoreUnavailableError as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -277,4 +288,5 @@ def get_user_presence(
         "status": "ONLINE" if is_online else "OFFLINE",
         "last_seen_at": None if is_online else format_utc_iso(db_last_seen),
         "revision": rev,
+        "generation": generation,
     }

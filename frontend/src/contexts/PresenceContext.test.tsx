@@ -377,4 +377,61 @@ describe("PresenceProvider & PresenceIndicator", () => {
       expect(screen.getByTestId("available").textContent).toBe("true");
     });
   });
+
+  it("enforces Redis generation ordering across Redis restart even with clock skew", async () => {
+    mockSocketStatus = "connected";
+    mockGetPresenceSnapshot.mockResolvedValueOnce({
+      items: [
+        {
+          user_id: 2,
+          status: "ONLINE",
+          last_seen_at: null,
+          revision: 1,
+          generation: 2000,
+        },
+      ],
+      server_time: "2026-12-27T02:00:00Z",
+      generation: 2000,
+    });
+
+    render(
+      <PresenceProvider>
+        <Probe userId={2} />
+      </PresenceProvider>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId("status").textContent).toBe("ONLINE");
+    });
+
+    // Delayed event from OLD Redis generation (gen=1000, rev=99, even with skewed future timestamp!) MUST be rejected
+    await act(async () => {
+      presenceListeners.forEach((cb) =>
+        cb({
+          user_id: 2,
+          status: "OFFLINE",
+          last_seen_at: "2026-12-27T02:05:00Z",
+          updated_at: "2026-12-27T02:05:00Z",
+          revision: 99,
+          generation: 1000,
+        })
+      );
+    });
+    expect(screen.getByTestId("status").textContent).toBe("ONLINE");
+
+    // Newer Redis generation (gen=3000, rev=1 reset after restart) MUST be accepted
+    await act(async () => {
+      presenceListeners.forEach((cb) =>
+        cb({
+          user_id: 2,
+          status: "OFFLINE",
+          last_seen_at: "2026-12-27T02:01:00Z",
+          updated_at: "2026-12-27T02:01:00Z",
+          revision: 1,
+          generation: 3000,
+        })
+      );
+    });
+    expect(screen.getByTestId("status").textContent).toBe("OFFLINE");
+  });
 });

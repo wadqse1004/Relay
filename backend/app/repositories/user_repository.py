@@ -16,6 +16,19 @@ def find_by_id(db: Session, user_id: int) -> User | None:
     return db.get(User, user_id)
 
 
+def find_active_user_ids(
+    db: Session,
+    user_ids: set[int] | list[int],
+) -> set[int]:
+    if not user_ids:
+        return set()
+    statement = select(User.id).where(
+        User.id.in_(user_ids),
+        User.is_active.is_(True),
+    )
+    return {int(uid) for uid in db.scalars(statement).all()}
+
+
 def find_by_email(
     db: Session,
     email: str,

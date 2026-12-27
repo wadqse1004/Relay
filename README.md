@@ -96,20 +96,20 @@ npm run dev
 
 ## 테스트 실행 방법
 
-### Backend 통합 / 권한 / Socket.IO / 동시성 / 채팅 / Presence / Redis 분산 테스트
-PostgreSQL `Relay` 및 Redis `Relay-Redis` 컨테이너가 실행 중이어야 하며, 테스트 생성 데이터 및 테스트 전용 Redis Key Prefix는 종료 시 자동 정리됩니다 (`backend/tests/` 10개 스위트, 57개 테스트).
+### Backend 통합 / 권한 / Socket.IO / 동시성 / 채팅 / Presence / Redis 분산 / 안정화 테스트
+PostgreSQL `Relay` 및 Redis `Relay-Redis` 컨테이너가 실행 중이어야 하며, 테스트 생성 데이터 및 테스트 전용 Redis Key Prefix는 종료 시 자동 정리됩니다 (`backend/tests/` 11개 스위트, 63개 테스트).
 ```bash
 cd backend
 .venv/bin/python -m compileall -q app tests
-# 전체 테스트 (기존 InMemory 47개 + Redis Presence 5개 + 멀티 인스턴스 분산 5개)
+# 전체 테스트 (기존 InMemory 47개 + Redis Presence 7개 + 멀티 인스턴스 분산 5개 + 안정화·보안 4개)
 .venv/bin/python -m unittest discover -s tests -v
 
-# Redis 분산 테스트만 개별 실행
-.venv/bin/python -m unittest tests/test_redis_presence.py tests/test_distributed_socketio.py -v
+# Redis 분산 및 안정화 테스트만 개별 실행
+.venv/bin/python -m unittest tests/test_redis_presence.py tests/test_distributed_socketio.py tests/test_stabilization_and_security.py -v
 ```
 
 ### Frontend 단위 테스트 / 정적 검사 / 빌드
-`vitest` 7개 테스트 파일(39개 테스트), ESLint, TypeScript + Vite Build를 실행합니다.
+`vitest` 7개 테스트 파일(43개 테스트), ESLint, TypeScript + Vite Build(라우트 기반 `React.lazy` 코드 스플리팅 적용, 메인 번들 `438 kB` / 500 kB 경고 0건)를 실행합니다.
 ```bash
 cd frontend
 npm test
@@ -118,8 +118,11 @@ npm run build
 ```
 
 ### 다중 브라우저 E2E 테스트
-PostgreSQL `Relay`, Redis `Relay-Redis`(분산 E2E) 및 Google Chrome 설치(`CHROME_BIN`으로 경로 지정 가능)가 필요합니다.
+PostgreSQL `Relay`, Redis `Relay-Redis`(분산 E2E), Docker(격리 Redis 장애 복구 테스트) 및 Google Chrome 설치(`CHROME_BIN`으로 경로 지정 가능)가 필요합니다.
 ```bash
+# 통합 협업 및 Redis 장애 무새로고침 복구 E2E (Day 28: 직원·개발자·관리자 전 업무 흐름 + 2-Backend/격리 Redis stop/start 복구 + 계정 격리)
+backend/.venv/bin/python tests/e2e/test_collaboration_integration_e2e.py
+
 # 기존 MVP 통합 E2E (연차/결재/이슈/멘션/알림/권한/회귀)
 backend/.venv/bin/python tests/e2e/test_mvp_e2e.py
 
@@ -142,17 +145,20 @@ backend/.venv/bin/python tests/e2e/test_distributed_e2e.py
 ## 분산 아키텍처 기술 선택 (Day 27)
 - **Redis 도입 이유 및 PostgreSQL과 책임 분리**: 다중 백엔드 인스턴스 간 휘발성 접속 세션(Presence) 공유와 서버 간 Socket.IO 이벤트 중계는 메모리 속도·TTL 관리에 특화된 Redis가 담당하고, 업무 데이터(이슈·결재·메시지·멤버십·`users.last_seen_at`)의 영속 Source of Truth는 PostgreSQL이 유지한다.
 - **Redis Pub/Sub vs Redis Streams 트레이드오프**: 실시간 알림/채팅/Presence 팬아웃에는 `python-socketio` `AsyncRedisManager`와 자연스럽게 통합되고 지연이 낮은 Redis Pub/Sub(at-most-once)를 선택했다. Pub/Sub는 오프라인/장애 중 유실된 이벤트를 재전달하지 않으므로(Redis Streams/Consumer Group과의 트레이드오프), 클라이언트는 재연결 시 PostgreSQL 기반 REST API(`after_id` + `ids` + `/api/notifications` + `/api/presence`)로 최종 정합성을 복구한다.
-- **Redis Key 설계 및 TTL/Sweeper 정책**: `{prefix}:presence:session:{sid}`(HASH, `PEXPIRE=TTL*2`), `user:{uid}:sessions`(SET), `online`(SET), `instance:{inst}`(SET), `expiry`(ZSET, score=`expires_at_ms`), `rev:{uid}`(STRING). Set 내부 개별 SID 자동 만료 불가 문제를 해결하기 위해 `expiry` ZSET 인덱스와 주기적 Heartbeat 갱신(`15s`) + Sweeper(`10s`, 기본 TTL `45s`) 및 자체 치유 조회를 결합했다.
-- **Lua Script 선택 이유**: Redis 단일 스레드에서 서버 `TIME`과 함께 세션 등록/제거/갱신/만료 정리 및 `revision` 증가를 원자적으로 실행하여 다중 인스턴스 동시 접속·종료·정리 경쟁과 호스트 시계 오차를 원천 차단했다.
-- **분산 Room 접근 제어**: 강퇴 커밋 후 `relay_evict_user_channel` 제어 메시지를 원격 노드에 전파할 뿐만 아니라, 모든 노드의 `RelayAsyncRedisManager._handle_emit`에서 로컬 소켓 전달 직전 PostgreSQL 활성 멤버십과 JWT 만료 여부를 최종 재검증하여 Pub/Sub 경쟁 조건으로 인한 비멤버 이벤트 유출을 차단한다.
-- **Redis 장애 및 복구 정책**: Redis 모드에서 장애 발생 시 `InMemoryPresenceStore`로 자동 폴백하지 않아 split-brain을 방지한다. `GET /api/presence`는 `503`을 반환하고 연결된 클라이언트에 `presence:status {available: false}`를 전송해 `UNKNOWN`으로 표시하며, PostgreSQL 업무 REST API는 그대로 유지된다. Redis 복구 시 Heartbeat 루프가 유효 로컬 세션을 재등록하고 `available: true`를 전파해 Snapshot을 재동기화한다.
-- **Last Seen 정합성 정책**: 마지막 유효 세션 종료 또는 TTL 만료 감지 시각(Redis 서버 `TIME`, `SIGKILL` 시에는 실제 종료 시각이 아닌 만료 감지 시각)을 `WHERE last_seen_at IS NULL OR last_seen_at < :ts` 조건부 단조 `UPDATE`로 저장한다.
-- **향후 Day 29 Nginx Load Balancer 도입 시 고려사항**: Socket.IO가 `polling` → `websocket` 업그레이드 핸드셰이크를 수행하므로 Nginx에서 `Upgrade`/`Connection` 헤더 전달 및 `ip_hash` 또는 쿠키 기반 Sticky Session(또는 WebSocket 전용 transport) 설정이 필요하다.
+- **Redis Key 설계 및 TTL/Sweeper 정책**: `{prefix}:presence:session:{sid}`(HASH, `PEXPIRE=TTL*2`), `sid_meta`(HASH, `sid -> "{uid}|{inst}"`, session HASH 물리 만료 시 고아 인덱스 정리 보장), `user:{uid}:sessions`(SET), `online`(SET), `instance:{inst}`(SET), `expiry`(ZSET, score=`expires_at_ms`), `rev:{uid}`(STRING), `generation`(STRING, `SETNX` 기반 Redis 재시작 세대 구분자). Set 내부 개별 SID 자동 만료 불가 및 HASH 선만료 문제를 해결하기 위해 `expiry` ZSET + `sid_meta` + 주기적 Heartbeat 갱신(`15s`) + Sweeper(`10s`, 기본 TTL `45s`, `online` SET 자체 치유 포함)를 결합했다.
+- **Lua Script 선택 이유**: Redis 단일 스레드에서 서버 `TIME`과 함께 세션 등록/제거/갱신/만료 정리, `revision` 증가 및 `generation` 발급을 원자적으로 실행하여 다중 인스턴스 동시 접속·종료·정리 경쟁과 호스트 시계 오차·Redis 재시작 세대 역전을 원천 차단했다.
+- **분산 Room 접근 제어**: 강퇴 커밋 후 `relay_evict_user_channel` 제어 메시지를 원격 노드에 전파할 뿐만 아니라, 모든 노드의 `RelayAsyncRedisManager._handle_emit`에서 로컬 소켓 전달 직전 PostgreSQL 활성 멤버십과 JWT 만료 여부를 최종 재검증하여 Pub/Sub 경쟁 조건으로 인한 비멤버 이벤트 유출을 차단한다. (단, 이미 네트워크로 송신된 이벤트의 사후 회수는 불가하며, 강퇴 커밋 이후 생성되는 신규 이벤트 차단을 보장한다.)
+- **Redis 장애 및 복구 정책 (Day 27–28)**: Redis 모드에서 장애 발생 시 `InMemoryPresenceStore`로 자동 폴백하지 않아 split-brain을 방지한다. `GET /api/presence`는 `503`을 반환하고 연결된 클라이언트에 `presence:status {available: false, scope: "realtime"}`를 전송해 `UNKNOWN`으로 표시하며, PostgreSQL 업무 REST API는 그대로 유지된다. Redis 복구 시 Heartbeat 루프가 유효 로컬 세션을 재등록하고 `available: true`를 전파하면, Frontend는 **브라우저 새로고침 없이** `PresenceProvider`(Snapshot), `ChatPage`(authoritative 최신 페이지 + `after_id` 브리징 + 로드 메시지 `ids` 재동기화 + 열린 스레드 + 강퇴 감지), `useNotifications`(알림 목록 및 `unread_count`)를 단일 in-flight 가드로 자동 복구한다.
+- **Last Seen 정합성 정책**: 마지막 유효 세션 종료 또는 TTL 만료 감지 시각(Redis 서버 `TIME`, `SIGKILL` 시에는 실제 종료 시각이 아닌 만료 감지 시각)을 `WHERE last_seen_at IS NULL OR last_seen_at < :ts` 조건부 단조 `UPDATE`(실패 시 1회 재시도)로 저장한다. Redis 전이와 PostgreSQL `UPDATE`는 단일 분산 트랜잭션이 아니므로 DB 재시도까지 실패하거나 전이 직후 프로세스가 강제 종료되면 Last Seen이 일시 누락·지연될 수 있으며, 다음 정상/만료 종료 시 최신 시각으로 수렴한다.
+- **향후 Day 29 Docker / Nginx Load Balancer 전제 조건**:
+  - Socket.IO `polling` → `websocket` 업그레이드 핸드셰이크를 위해 Nginx `Upgrade`/`Connection` 헤더 전달 및 Sticky Session(`ip_hash` 또는 쿠키 기반, 혹은 WebSocket 전용 transport) 설정 필요.
+  - 컨테이너 간 시간 정합성을 위해 Backend/PostgreSQL 컨테이너에 `TZ=UTC` 통일 권장 (`database/ddl/001~007.sql` + `database/seed/001~007.sql` 순차 초기화).
+  - 운영 환경(`APP_ENV=production`)에서는 32자 이상의 안전한 `JWT_SECRET_KEY` 및 실제 도메인 기준 `CORS_ORIGINS` 설정 필수.
 
-## 남은 기술부채 (운영 배포 전 검토 대상)
-- Refresh Token 및 Token Rotation 도입, `HttpOnly; Secure; SameSite` 쿠키 저장 및 서버 측 토큰 폐기 정책 검토
+## 남은 기술부채 및 운영 배포 전 필수 검토 항목
+- **[운영 배포 차단 보안 항목]** Refresh Token 및 Token Rotation 도입, `localStorage` JWT 저장 대신 `HttpOnly; Secure; SameSite` 쿠키 인증(CSRF 방어 포함) 및 로그아웃/비활성화 시 서버 측 토큰 폐기 정책(Blacklist/Revocation)
 - 단일 Redis 인스턴스 SPOF (운영 고가용성 구성 시 Redis Sentinel/Cluster 검토)
 - Redis 장애 중 Pub/Sub로 유실된 실시간 이벤트는 복구 후 클라이언트 REST 재동기화로 보완됨 (Transactional Outbox / Streams 미도입)
-- Socket.IO 장기 연결 중 사용자 비활성화 및 토큰 만료 즉시 감지 강화
-- 재연결 복구 보장 범위: 현재 화면에 로드된 메시지(`ids` 동기화) + 열린 스레드 + 5건 겹침 `after_id` 신규 메시지만 자동 동기화하며, 미로드 과거 페이지의 변경 사항은 해당 페이지 진입 시 REST로 조회됨
-- `passlib 1.7.4` + `bcrypt 4.3` 버전 조회 경고 정리 및 Vite 번들 청크 분할 검토
+- 재연결 복구 보장 범위: 현재 화면에 로드된 메시지(`ids` 동기화) + 열린 스레드 + 최신 30건 윈도우(`mode="redis"`) 및 5건 겹침 `after_id` 신규 메시지만 자동 동기화하며, 미로드 과거 페이지의 변경 사항은 해당 페이지 진입 시 REST로 조회됨
+- 백엔드 업무 타임스탬프(`datetime.now()` naive 로컬)와 `users.last_seen_at`(naive UTC) 간 타임존 정책 통일 (Day 29 컨테이너 `TZ=UTC` 적용 권장)
+- `passlib 1.7.4` + `bcrypt 4.3` 버전 조회 경고 정리 및 Day 30 CI 전용 격리 테스트 DB 분리 구성

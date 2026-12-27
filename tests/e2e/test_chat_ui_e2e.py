@@ -264,9 +264,15 @@ async def run_chat_ui_e2e() -> None:
         await ui_login(b_hong, "employee@relay.local", "password123")
 
         await b_dev.eval("document.querySelector('a[href=\"/chat\"]').click()")
-        await b_dev.wait_for("window.location.pathname === '/chat'", desc="dev on /chat")
+        await b_dev.wait_for(
+            "window.location.pathname === '/chat' && document.querySelector('.chat-channel-sidebar') !== null",
+            desc="dev on /chat",
+        )
         await b_hong.eval("document.querySelector('a[href=\"/chat\"]').click()")
-        await b_hong.wait_for("window.location.pathname === '/chat'", desc="hong on /chat")
+        await b_hong.wait_for(
+            "window.location.pathname === '/chat' && document.querySelector('.chat-channel-sidebar') !== null",
+            desc="hong on /chat",
+        )
 
         ts = int(time.time())
         pub_name = f"E2E-공개채널-{ts}"

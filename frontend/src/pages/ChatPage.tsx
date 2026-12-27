@@ -29,6 +29,7 @@ import {
   onChatThreadReplyNew,
   onChatUnreadSync,
   onChatUnreadUpdated,
+  onRealtimeRecovered,
   onSocketReconnect,
   onSocketStatusChange,
 } from "../api/socket";
@@ -144,6 +145,8 @@ export default function ChatPage() {
   const messagesRef = useRef<MessageItem[]>([]);
   const channelsRef = useRef<ChannelItem[]>([]);
   const isNearBottomRef = useRef(true);
+  const isRecoveringRef = useRef(false);
+  const recoveryPendingRef = useRef(false);
   const bufferedSocketMessagesRef = useRef<{
     epoch: number;
     channelId: number;
@@ -770,84 +773,57 @@ export default function ChatPage() {
         });
     };
 
-    const handleSocketReconnect = () => {
+    const runRealtimeRecovery = async (mode: "socket" | "redis") => {
       if (isDisposed) {
         return;
       }
 
-      const recover = async () => {
-        // 1. 서버(PostgreSQL) 기준 전체 채널 목록 및 unread_count 재동기화
-        await loadJoinedChannels();
+      // 중복 REST 폭주 방지: 이미 복구 진행 중이면 1회만 후속 예약
+      if (isRecoveringRef.current) {
+        recoveryPendingRef.current = true;
+        return;
+      }
 
-        const targetChannelId = activeChannelIdRef.current;
-        if (isDisposed || targetChannelId === null) {
-          return;
-        }
+      isRecoveringRef.current = true;
+      let currentMode: "socket" | "redis" = mode;
+      try {
+        do {
+          recoveryPendingRef.current = false;
 
-        const epoch = channelEpochRef.current;
-
-        // 2. 현재 채널 멤버십 재검증 및 Room 재참여
-        const joinAck = await joinChatChannel(targetChannelId);
-        if (
-          isDisposed ||
-          epoch !== channelEpochRef.current ||
-          activeChannelIdRef.current !== targetChannelId
-        ) {
-          return;
-        }
-
-        if (!joinAck.ok && joinAck.code !== "TIMEOUT") {
-          closeThread();
-          setChannelNotice(
-            joinAck.error ||
-              "채널 접근 권한이 변경되어 실시간 연결이 해제되었습니다."
-          );
-          await loadJoinedChannels(undefined);
-          return;
-        }
-
-        // 3. 오프라인 중 누락된 신규 메시지 복구 (겹침 구간 after_id 순차 페이지네이션)
-        try {
-          const existingMsgs = messagesRef.current;
-          const existingIds = new Set(existingMsgs.map((m) => m.id));
-          let recovered: MessageItem[] = [];
-
-          if (existingMsgs.length <= RECONNECT_OVERLAP_COUNT) {
-            const page = await getChannelMessages(targetChannelId, {
-              limit: MESSAGE_PAGE_LIMIT,
-            });
-            recovered = page.items;
-          } else {
-            let cursorId =
-              existingMsgs[existingMsgs.length - 1 - RECONNECT_OVERLAP_COUNT].id;
-
-            for (let pageIdx = 0; pageIdx < MAX_RECOVERY_PAGES; pageIdx += 1) {
-              const page = await getChannelMessages(targetChannelId, {
-                limit: MESSAGE_PAGE_LIMIT,
-                after_id: cursorId,
-              });
-
-              if (
-                isDisposed ||
-                epoch !== channelEpochRef.current ||
-                activeChannelIdRef.current !== targetChannelId
-              ) {
-                return;
-              }
-
-              recovered = mergeUniqueMessages(recovered, page.items);
-
-              if (
-                !page.has_more ||
-                page.next_cursor === null ||
-                page.next_cursor === cursorId
-              ) {
-                break;
-              }
-              cursorId = page.next_cursor;
-            }
+          // 1. 서버(PostgreSQL) 기준 전체 채널 목록 및 unread_count 재동기화
+          const joinedChannels = await loadJoinedChannels();
+          if (isDisposed) {
+            return;
           }
 
+          const targetChannelId = activeChannelIdRef.current;
+          if (targetChannelId === null) {
+            continue;
+          }
+
+          const epoch = channelEpochRef.current;
+
+          // 1-1. 장애/오프라인 중 강퇴·탈퇴로 참여 목록에서 제외된 경우 즉시 UI 정리
+          if (!joinedChannels.some((c) => c.id === targetChannelId)) {
+            leaveChatChannel(targetChannelId);
+            channelEpochRef.current += 1;
+            activeChannelIdRef.current = null;
+            loadedChannelIdRef.current = null;
+            messagesRef.current = [];
+            closeThread();
+            setIsMemberPanelOpen(false);
+            setSelectedChannel(null);
+            setMessages([]);
+            setMembers([]);
+            setPendingNewCount(0);
+            setChannelNotice(
+              "채널 접근 권한이 변경되어 실시간 연결이 해제되었습니다."
+            );
+            continue;
+          }
+
+          // 2. 현재 채널 멤버십 재검증 및 Room 재참여
+          const joinAck = await joinChatChannel(targetChannelId);
           if (
             isDisposed ||
             epoch !== channelEpochRef.current ||
@@ -856,18 +832,137 @@ export default function ChatPage() {
             return;
           }
 
-          // 4. 현재 화면에 로드된 과거 메시지(before_id 페이지 포함)의 수정/삭제/리액션/reply_count 재동기화
-          const loadedIds = existingMsgs.map((m) => m.id);
-          const refreshedItems: MessageItem[] = [];
-          for (
-            let offset = 0;
-            offset < loadedIds.length;
-            offset += SYNC_IDS_CHUNK_SIZE
-          ) {
-            const chunk = loadedIds.slice(offset, offset + SYNC_IDS_CHUNK_SIZE);
-            const syncPage = await getChannelMessages(targetChannelId, {
-              ids: chunk,
-            });
+          if (!joinAck.ok && joinAck.code !== "TIMEOUT") {
+            leaveChatChannel(targetChannelId);
+            channelEpochRef.current += 1;
+            activeChannelIdRef.current = null;
+            loadedChannelIdRef.current = null;
+            messagesRef.current = [];
+            closeThread();
+            setIsMemberPanelOpen(false);
+            setSelectedChannel(null);
+            setMessages([]);
+            setMembers([]);
+            setPendingNewCount(0);
+            setChannelNotice(
+              joinAck.error ||
+                "채널 접근 권한이 변경되어 실시간 연결이 해제되었습니다."
+            );
+            await loadJoinedChannels(undefined);
+            continue;
+          }
+
+          // 3. 오프라인/Redis 장애 중 누락된 신규 메시지 복구
+          //    - Redis 복구(mode="redis"): authoritative 최신 페이지(limit=30)로 5건 초과의 커밋 역전·시차 누락 방지 후
+          //      대량 유실(>30건) 시 after_id로 중간 구간을 연결
+          //    - Socket 재연결(mode="socket"): 기존 겹침 구간(RECONNECT_OVERLAP_COUNT=5) after_id 순차 페이지네이션 유지
+          try {
+            const existingMsgs = messagesRef.current;
+            const existingIds = new Set(existingMsgs.map((m) => m.id));
+            let recovered: MessageItem[] = [];
+
+            if (
+              currentMode === "redis" ||
+              existingMsgs.length <= RECONNECT_OVERLAP_COUNT
+            ) {
+              const latestPage = await getChannelMessages(targetChannelId, {
+                limit: MESSAGE_PAGE_LIMIT,
+              });
+              if (
+                isDisposed ||
+                epoch !== channelEpochRef.current ||
+                activeChannelIdRef.current !== targetChannelId
+              ) {
+                return;
+              }
+
+              recovered = latestPage.items;
+
+              if (
+                existingMsgs.length > RECONNECT_OVERLAP_COUNT &&
+                latestPage.items.length >= MESSAGE_PAGE_LIMIT
+              ) {
+                const latestWindowIds = new Set(
+                  latestPage.items.map((item) => item.id)
+                );
+                const anchorIdx = Math.max(
+                  0,
+                  existingMsgs.length - 1 - RECONNECT_OVERLAP_COUNT
+                );
+                const anchorMsg = existingMsgs[anchorIdx];
+                const bridgesIntoLatestWindow = existingMsgs
+                  .slice(anchorIdx)
+                  .some((item) => latestWindowIds.has(item.id));
+
+                if (!bridgesIntoLatestWindow && anchorMsg) {
+                  let cursorId = anchorMsg.id;
+                  for (
+                    let pageIdx = 0;
+                    pageIdx < MAX_RECOVERY_PAGES;
+                    pageIdx += 1
+                  ) {
+                    const page = await getChannelMessages(targetChannelId, {
+                      limit: MESSAGE_PAGE_LIMIT,
+                      after_id: cursorId,
+                    });
+
+                    if (
+                      isDisposed ||
+                      epoch !== channelEpochRef.current ||
+                      activeChannelIdRef.current !== targetChannelId
+                    ) {
+                      return;
+                    }
+
+                    recovered = mergeUniqueMessages(recovered, page.items);
+
+                    const reachedLatestWindow = page.items.some((item) =>
+                      latestWindowIds.has(item.id)
+                    );
+                    if (
+                      reachedLatestWindow ||
+                      !page.has_more ||
+                      page.next_cursor === null ||
+                      page.next_cursor === cursorId
+                    ) {
+                      break;
+                    }
+                    cursorId = page.next_cursor;
+                  }
+                }
+              }
+            } else {
+              let cursorId =
+                existingMsgs[existingMsgs.length - 1 - RECONNECT_OVERLAP_COUNT]
+                  .id;
+
+              for (let pageIdx = 0; pageIdx < MAX_RECOVERY_PAGES; pageIdx += 1) {
+                const page = await getChannelMessages(targetChannelId, {
+                  limit: MESSAGE_PAGE_LIMIT,
+                  after_id: cursorId,
+                });
+
+                if (
+                  isDisposed ||
+                  epoch !== channelEpochRef.current ||
+                  activeChannelIdRef.current !== targetChannelId
+                ) {
+                  return;
+                }
+
+                recovered = mergeUniqueMessages(recovered, page.items);
+
+                if (
+                  !page.has_more ||
+                  page.next_cursor === null ||
+                  page.next_cursor === cursorId
+                ) {
+                  break;
+                }
+                cursorId = page.next_cursor;
+              }
+            }
+
             if (
               isDisposed ||
               epoch !== channelEpochRef.current ||
@@ -875,57 +970,108 @@ export default function ChatPage() {
             ) {
               return;
             }
-            refreshedItems.push(...syncPage.items);
-          }
 
-          const newlyArrived = recovered.filter((m) => !existingIds.has(m.id));
-          for (const msg of recovered) {
-            seenUnreadMessageIdsRef.current.add(msg.id);
-          }
-
-          setMessages((prev) => {
-            const refreshedPrev = mergeRefreshedMessages(prev, refreshedItems);
-            const next = mergeUniqueMessages(refreshedPrev, recovered);
-            messagesRef.current = next;
-            return next;
-          });
-
-          if (newlyArrived.length > 0) {
-            const tabVisible = isDocumentVisible();
-            const nearBottom = isNearBottomRef.current;
-
-            if (tabVisible && nearBottom) {
-              setScrollToBottomTrigger((prev) => prev + 1);
-              const latestRecovered = newlyArrived[newlyArrived.length - 1];
-              setChannels((prev) => {
-                const next = prev.map((c) =>
-                  c.id === targetChannelId ? { ...c, unread_count: 0 } : c
-                );
-                channelsRef.current = next;
-                return next;
+            // 4. 현재 화면에 로드된 과거 메시지(before_id 페이지 포함)의 수정/삭제/리액션/reply_count 재동기화
+            const loadedIds = existingMsgs.map((m) => m.id);
+            const refreshedItems: MessageItem[] = [];
+            for (
+              let offset = 0;
+              offset < loadedIds.length;
+              offset += SYNC_IDS_CHUNK_SIZE
+            ) {
+              const chunk = loadedIds.slice(offset, offset + SYNC_IDS_CHUNK_SIZE);
+              const syncPage = await getChannelMessages(targetChannelId, {
+                ids: chunk,
               });
-              void syncReadPosition(targetChannelId, latestRecovered.id, epoch);
-            } else if (!nearBottom) {
-              const othersCount = newlyArrived.filter(
-                (m) => m.sender_id !== currentUserId && !m.is_deleted
-              ).length;
-              if (othersCount > 0) {
-                setPendingNewCount((prev) => prev + othersCount);
+              if (
+                isDisposed ||
+                epoch !== channelEpochRef.current ||
+                activeChannelIdRef.current !== targetChannelId
+              ) {
+                return;
+              }
+              refreshedItems.push(...syncPage.items);
+            }
+
+            const newlyArrived = recovered.filter((m) => !existingIds.has(m.id));
+            for (const msg of recovered) {
+              seenUnreadMessageIdsRef.current.add(msg.id);
+            }
+
+            setMessages((prev) => {
+              const refreshedPrev = mergeRefreshedMessages(prev, refreshedItems);
+              const next = mergeUniqueMessages(refreshedPrev, recovered);
+              messagesRef.current = next;
+              return next;
+            });
+
+            if (newlyArrived.length > 0) {
+              const tabVisible = isDocumentVisible();
+              const nearBottom = isNearBottomRef.current;
+
+              if (tabVisible && nearBottom) {
+                setScrollToBottomTrigger((prev) => prev + 1);
+                const latestRecovered = newlyArrived[newlyArrived.length - 1];
+                setChannels((prev) => {
+                  const next = prev.map((c) =>
+                    c.id === targetChannelId ? { ...c, unread_count: 0 } : c
+                  );
+                  channelsRef.current = next;
+                  return next;
+                });
+                void syncReadPosition(
+                  targetChannelId,
+                  latestRecovered.id,
+                  epoch
+                );
+              } else if (!nearBottom) {
+                const othersCount = newlyArrived.filter(
+                  (m) => m.sender_id !== currentUserId && !m.is_deleted
+                ).length;
+                if (othersCount > 0) {
+                  setPendingNewCount((prev) => prev + othersCount);
+                }
               }
             }
+
+            // 5. 열려 있는 스레드의 부모 메시지 및 답글 상태 재동기화
+            await syncOpenThreadOnReconnect(
+              targetChannelId,
+              syncParentIntoMainList
+            );
+          } catch (error) {
+            if (
+              axios.isAxiosError(error) &&
+              (error.response?.status === 403 || error.response?.status === 404)
+            ) {
+              leaveChatChannel(targetChannelId);
+              closeThread();
+              setIsMemberPanelOpen(false);
+              setSelectedChannel(null);
+              messagesRef.current = [];
+              setMessages([]);
+              setMembers([]);
+              setPendingNewCount(0);
+              setChannelNotice(
+                "채널 접근 권한이 변경되어 실시간 연결이 해제되었습니다."
+              );
+              await loadJoinedChannels(undefined);
+            }
+            // 기타 일시적 복구 실패 시 기존 REST 목록은 유지하고 다음 재연결/전환 시 재시도
           }
+          currentMode = "redis";
+        } while (recoveryPendingRef.current && !isDisposed);
+      } finally {
+        isRecoveringRef.current = false;
+      }
+    };
 
-          // 5. 열려 있는 스레드의 부모 메시지 및 답글 상태 재동기화
-          await syncOpenThreadOnReconnect(
-            targetChannelId,
-            syncParentIntoMainList
-          );
-        } catch {
-          // 복구 실패 시 기존 REST 목록은 유지하고 다음 재연결/전환 시 재시도
-        }
-      };
+    const handleSocketReconnect = () => {
+      void runRealtimeRecovery("socket");
+    };
 
-      void recover();
+    const handleRealtimeRecovered = () => {
+      void runRealtimeRecovery("redis");
     };
 
     const unsubscribeMessage = onChatMessage(handleIncomingChatMessage);
@@ -944,6 +1090,9 @@ export default function ChatPage() {
     const unsubscribeRemoved = onChatChannelRemoved(handleChannelRemoved);
     const unsubscribeRead = onChatReadUpdated(handleReadUpdated);
     const unsubscribeReconnect = onSocketReconnect(handleSocketReconnect);
+    const unsubscribeRealtimeRecovered = onRealtimeRecovered(
+      handleRealtimeRecovered
+    );
 
     return () => {
       isDisposed = true;
@@ -958,6 +1107,7 @@ export default function ChatPage() {
       unsubscribeRemoved();
       unsubscribeRead();
       unsubscribeReconnect();
+      unsubscribeRealtimeRecovered();
     };
   }, [
     currentUserId,
