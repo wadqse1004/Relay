@@ -11,6 +11,7 @@ import {
   IssuesPage,
   LeavePage,
   LoginPage,
+  UsersPage,
 } from "./lazyPages";
 
 function withRouteSuspense(element: ReactNode) {
@@ -62,12 +63,7 @@ export const router = createBrowserRouter([
       },
       {
         path: "/users",
-        element: withRouteSuspense(
-          <ComingSoonPage
-            title="임직원 관리 (준비 중)"
-            description="임직원 관리 기능은 MVP 이후 단계(Backlog)에서 제공될 예정입니다."
-          />
-        ),
+        element: withRouteSuspense(<UsersPage />),
       },
       {
         path: "/departments",

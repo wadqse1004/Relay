@@ -185,6 +185,25 @@ export function applyPresenceUpdatedEvent(
   };
 }
 
+export function formatExactDateTime(value: string | null): string | null {
+  if (!value) {
+    return null;
+  }
+
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) {
+    return value;
+  }
+
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+  const hours = String(date.getHours()).padStart(2, "0");
+  const minutes = String(date.getMinutes()).padStart(2, "0");
+  const seconds = String(date.getSeconds()).padStart(2, "0");
+  return `${year}-${month}-${day} ${hours}:${minutes}:${seconds}`;
+}
+
 export function formatLastSeen(lastSeenAt: string | null): string {
   if (!lastSeenAt) {
     return "접속 기록 없음";
@@ -203,6 +222,10 @@ export function formatLastSeen(lastSeenAt: string | null): string {
     const minutes = Math.floor(diffMs / 60_000);
     return `${minutes}분 전`;
   }
+  if (diffMs >= 3_600_000 && diffMs < 86_400_000) {
+    const hours = Math.floor(diffMs / 3_600_000);
+    return `${hours}시간 전`;
+  }
 
   const year = date.getFullYear();
   const month = String(date.getMonth() + 1).padStart(2, "0");
@@ -210,6 +233,19 @@ export function formatLastSeen(lastSeenAt: string | null): string {
   const hours = String(date.getHours()).padStart(2, "0");
   const minutes = String(date.getMinutes()).padStart(2, "0");
   return `${year}-${month}-${day} ${hours}:${minutes}`;
+}
+
+export function formatPresenceActivityText(
+  status: PresenceStatus,
+  lastSeenAt: string | null
+): string {
+  if (status === "ONLINE") {
+    return "현재 접속 중";
+  }
+  if (status === "UNKNOWN") {
+    return "접속 상태 확인 불가";
+  }
+  return formatLastSeen(lastSeenAt);
 }
 
 export function getPresenceLabel(status: PresenceStatus): string {
@@ -227,10 +263,15 @@ export function getPresenceAriaLabel(
   lastSeenAt?: string | null
 ): string {
   if (status === "ONLINE") {
-    return "온라인";
+    return "온라인 · 현재 접속 중";
   }
   if (status === "OFFLINE") {
-    return `오프라인 · 마지막 접속 ${formatLastSeen(lastSeenAt ?? null)}`;
+    const relative = formatLastSeen(lastSeenAt ?? null);
+    const exact = formatExactDateTime(lastSeenAt ?? null);
+    if (exact && exact !== relative) {
+      return `오프라인 · 마지막 접속 ${relative} (${exact})`;
+    }
+    return `오프라인 · 마지막 접속 ${relative}`;
   }
   return "접속 상태 확인 불가";
 }

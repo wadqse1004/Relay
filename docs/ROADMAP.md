@@ -432,14 +432,23 @@
 - [x] DB 스키마·문서 정합성 검증(`users.last_seen_at` 실제 `TIMESTAMP` UTC 확인 및 DDL/Seed 순차 초기화 가이드 반영)
 - [x] 전체 회귀 및 신규 통합 테스트 통과: Backend **63/63 PASS**, Frontend **43/43 PASS** (`lint`/`build` PASS), E2E **7/7 스위트 PASS** (신규 `tests/e2e/test_collaboration_integration_e2e.py` Scenarios A–E 포함)
 
+## Day 28-A — UAT Feedback & Product Polish
+
+- [x] **[UAT-001] 스레드 답글 수 중복 표시 수정**: `POST .../replies` 및 `DELETE .../messages/{id}` 응답에 서버 authoritative `parent_reply_count` 추가, `ChatPage`/`useChatThread`의 증감(`+1`/`-1`) 대신 authoritative 멱등 갱신 + reply ID 중복 방어 적용 (REST/Socket 순서 역전·중복 이벤트·다중 탭·동시 작성 회귀 검증 완료)
+- [x] **[UAT-002] 채팅 멘션 기능 구현**: `NOTIFICATION_TYPE: CHAT_MENTION` 멱등 Seed 추가(테이블 스키마 무변경), `GET /api/channels/{channel_id}/mention-targets` 및 메시지/스레드 답글 `mentions[]` 연동 (`USER` 활성 채널 멤버 한정, `DEPARTMENT` 부서∩채널 멤버 교집합, `@all` 채널 `OWNER`/`ADMIN` 전용, 작성자 제외·중복 제거, 수정 시 재알림 미발송, 단일 DB 트랜잭션·롤백 정합성, `PRIVATE` 원문 비노출, 알림 클릭 딥링크 `/chat?channelId=...&messageId=...&threadParentId=...` 및 강퇴 채널 접근 차단)
+- [x] **[UAT-003] 조회 전용 사용자 목록 화면(`/users`) 구현**: `GET /api/users/directory` 최소 공개 정보 API(생년월일·이메일·인증 정보 제외, N+1 없는 배치 조회), `UsersPage` + `PresenceProvider` 연동(전체/온라인/오프라인/확인 불가 집계, 이름·사번·부서 검색, 접속 상태 필터, Light/Dark 테마, 사이드바 `사용자 목록` 활성화; `/departments` 및 CRUD 제외 유지)
+- [x] **[UAT-004] 마지막 접속 시간 표시 고도화**: `ONLINE`("현재 접속 중"), `OFFLINE`+`last_seen_at`(상대 시간 + 로컬 정확 시각 Tooltip), `OFFLINE`+`NULL`("접속 기록 없음"), `UNKNOWN`("접속 상태 확인 불가")을 `UsersPage` 및 `ChannelMemberPanel`에 일관 적용
+- [x] **[UAT-005 / UAT-006] 읽음·미읽음 및 다중 탭 Presence 검증**: 교차 채널 미읽음 증가/읽음 초기화/본인·삭제·스레드 제외 및 동일 사용자 다중 브라우저(Node A + Node B) Presence 유지/종료·Last Seen 정합성 E2E 및 단위 검증 완료
+- [x] 전체 회귀 및 UAT 테스트 통과: Backend **67/67 PASS**, Frontend **47/47 PASS** (`lint`/`build` PASS), E2E **8/8 스위트 PASS** (신규 `tests/e2e/test_uat_feedback_e2e.py` 포함)
+
 ## Backlog (Post-MVP)
 
 - [ ] Day 29: 전체 서비스 Docker Compose + Nginx Load Balancer (WebSocket Upgrade, Sticky Session, `TZ=UTC`) 배포 구성
 - [ ] Day 30: CI/CD 파이프라인 및 격리된 테스트 DB 자동 초기화 구성
 - [ ] Day 31: 최종 문서 정비, 데모 시나리오 및 릴리스 체크리스트
 - [ ] **[운영 배포 전 필수 보안 백로그]** Refresh Token + Rotation, `HttpOnly; Secure; SameSite` 쿠키 인증(CSRF 방어 포함), 로그아웃 서버 측 토큰 폐기 정책, `passlib 1.7.4`/`bcrypt 4.3` 경고 해소
-- [ ] DIRECT / DM 채널, 파일 첨부, 메시지 전문 검색, 관리자 강제 메시지 삭제, 스레드 전용 읽음 포인터/알림 구독, 채팅 멘션 알림
-- [ ] `/users` 임직원 관리 CRUD / `/departments` 부서 관리 CRUD
+- [ ] DIRECT / DM 채널, 파일 첨부, 메시지 전문 검색, 관리자 강제 메시지 삭제, 스레드 전용 읽음 포인터/알림 구독
+- [ ] `/users` 임직원 관리 CRUD(신규 등록·수정·삭제) / `/departments` 부서 관리 화면 및 CRUD
 - [ ] Mention 영속 테이블 / 메시지 수정 원문 감사 이력 / Redis Cluster·Sentinel 고가용성 / `ChatPage.tsx` 추가 커스텀 훅 분리
 
 

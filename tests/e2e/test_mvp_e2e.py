@@ -655,8 +655,8 @@ async def run_mvp_e2e() -> None:
         # ================================================================
         await b1.goto(f"{FRONTEND_URL}/users")
         await b1.wait_for(
-            "(document.querySelector('.coming-soon-card')?.textContent || '').includes('준비 중')",
-            desc="/users coming soon page",
+            "(document.querySelector('.users-page')?.textContent || '').includes('사용자 목록')",
+            desc="/users read-only directory page",
         )
         await b1.goto(f"{FRONTEND_URL}/departments")
         await b1.wait_for(

@@ -1,5 +1,6 @@
 import type { PresenceStatus } from "../types/presence";
 import {
+  formatExactDateTime,
   formatLastSeen,
   getPresenceAriaLabel,
   getPresenceLabel,
@@ -25,6 +26,8 @@ export default function PresenceIndicator({
   const label = getPresenceLabel(status);
   const lastSeenText =
     status === "OFFLINE" ? formatLastSeen(lastSeenAt) : null;
+  const exactLastSeen =
+    status === "OFFLINE" ? formatExactDateTime(lastSeenAt) : null;
 
   return (
     <span
@@ -36,9 +39,20 @@ export default function PresenceIndicator({
     >
       <span className={`presence-dot ${statusClass}`} aria-hidden="true" />
       {showLabel && <span className="presence-label">{label}</span>}
+      {showLastSeen && status === "ONLINE" && (
+        <span className="presence-last-seen online-text">현재 접속 중</span>
+      )}
       {showLastSeen && status === "OFFLINE" && (
-        <span className="presence-last-seen">
+        <span
+          className="presence-last-seen"
+          title={exactLastSeen ? `마지막 접속: ${exactLastSeen}` : "접속 기록 없음"}
+        >
           마지막 접속: {lastSeenText}
+        </span>
+      )}
+      {showLastSeen && status === "UNKNOWN" && (
+        <span className="presence-last-seen unknown-text">
+          접속 상태 확인 불가
         </span>
       )}
     </span>

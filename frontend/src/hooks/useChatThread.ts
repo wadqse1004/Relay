@@ -14,6 +14,7 @@ import type {
   MessageItem,
   MessageReactionSummary,
 } from "../types/chat";
+import type { MentionInput } from "../types/mention";
 import {
   applyDirectReactionResult,
   applyMessageDeleted,
@@ -171,6 +172,7 @@ export function useChatThread() {
   const sendReply = useCallback(
     async (
       content: string,
+      mentions?: MentionInput[],
       onReplyCreated?: (parentMessageId: number, created: MessageItem) => void
     ) => {
       const channelId = activeChannelIdRef.current;
@@ -183,6 +185,7 @@ export function useChatThread() {
       try {
         const created = await createThreadReply(channelId, parentId, {
           content,
+          ...(mentions && mentions.length > 0 ? { mentions } : {}),
         });
         if (
           epoch !== threadEpochRef.current ||
@@ -200,10 +203,12 @@ export function useChatThread() {
           prev && prev.id === parentId
             ? {
                 ...prev,
-                reply_count: Math.max(
-                  prev.reply_count ?? 0,
-                  repliesRef.current.filter((r) => !r.is_deleted).length
-                ),
+                reply_count:
+                  created.parent_reply_count ??
+                  Math.max(
+                    prev.reply_count ?? 0,
+                    repliesRef.current.filter((r) => !r.is_deleted).length
+                  ),
               }
             : prev
         );
@@ -382,9 +387,22 @@ export function useChatThread() {
   );
 
   const applyDirectMessageMutation = useCallback((updated: MessageItem) => {
-    setActiveThreadParent((prev) =>
-      prev && prev.id === updated.id ? { ...prev, ...updated } : prev
-    );
+    setActiveThreadParent((prev) => {
+      if (!prev) {
+        return prev;
+      }
+      if (prev.id === updated.id) {
+        return { ...prev, ...updated };
+      }
+      if (
+        updated.parent_message_id === prev.id &&
+        updated.parent_reply_count !== null &&
+        updated.parent_reply_count !== undefined
+      ) {
+        return { ...prev, reply_count: updated.parent_reply_count };
+      }
+      return prev;
+    });
     setReplies((prev) => {
       const next = prev.map((r) => (r.id === updated.id ? updated : r));
       repliesRef.current = next;

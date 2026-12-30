@@ -9,6 +9,7 @@ from app.core.socketio_server import (
     emit_chat_message_updated_after_commit,
     emit_chat_reaction_updated_after_commit,
     emit_chat_thread_reply_after_commit,
+    emit_notifications_after_commit,
 )
 from app.models.message import Message
 from app.repositories import channel_repository, message_repository
@@ -18,6 +19,7 @@ from app.schemas.message import (
     MessageUpdate,
     ThreadReplyCreate,
 )
+from app.services import mention_service, notification_service
 
 
 MAX_MESSAGE_LENGTH = 4000
@@ -65,6 +67,8 @@ def _serialize_message_row(
     row,
     reply_count: int = 0,
     reactions: list[dict] | None = None,
+    parent_reply_count: int | None = None,
+    mentioned_user_ids: list[int] | None = None,
 ) -> dict:
     message, sender_name, sender_employee_no, message_type = row
     is_deleted = bool(message.is_deleted)
@@ -85,6 +89,8 @@ def _serialize_message_row(
         "created_at": message.created_at,
         "updated_at": message.updated_at,
         "reply_count": reply_count if message.parent_message_id is None else 0,
+        "parent_reply_count": parent_reply_count,
+        "mentioned_user_ids": mentioned_user_ids or [],
         "reactions": [] if is_deleted else (reactions or []),
     }
 
@@ -238,10 +244,14 @@ def create_message(
       - 스레드 답글: commit 후 chat:thread:reply:new emit (일반 채널 미읽음 제외)
     """
     is_thread_reply = request.parent_message_id is not None
-    parent_reply_count = 0
+    parent_reply_count: int | None = None
+    mentioned_user_ids: list[int] = []
+    notification_payloads: list[dict] = []
 
     try:
-        _lock_channel_and_member_for_write(db, channel_id, sender_id)
+        channel, member = _lock_channel_and_member_for_write(
+            db, channel_id, sender_id
+        )
         trimmed = _validate_message_content(request.content)
 
         if request.parent_message_id is not None:
@@ -265,6 +275,21 @@ def create_message(
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail="삭제된 메시지에는 새 답글을 작성할 수 없습니다.",
                 )
+
+        if request.mentions:
+            author_role_obj = channel_repository.find_common_code_by_id(
+                db, member.role_id
+            )
+            author_role = (
+                author_role_obj.code if author_role_obj is not None else "MEMBER"
+            )
+            mentioned_user_ids = mention_service.resolve_chat_mention_recipients(
+                db=db,
+                channel_id=channel_id,
+                author_id=sender_id,
+                author_role=author_role,
+                mentions=request.mentions,
+            )
 
         text_type = channel_repository.find_common_code(
             db, "MESSAGE_TYPE", "TEXT"
@@ -293,6 +318,28 @@ def create_message(
             updated_at=now,
         )
         message_repository.add_message(db, message)
+
+        created_notifications = []
+        if mentioned_user_ids:
+            author_user = channel_repository.find_active_user_by_id(
+                db, sender_id
+            )
+            if author_user is None:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="유효하지 않은 작성자입니다.",
+                )
+            created_notifications = (
+                notification_service.create_chat_mention_notifications(
+                    db=db,
+                    channel=channel,
+                    message=message,
+                    author=author_user,
+                    recipient_ids=mentioned_user_ids,
+                    created_at=now,
+                )
+            )
+
         db.commit()
 
         row = message_repository.find_message_row_by_id(db, message.id)
@@ -302,12 +349,31 @@ def create_message(
                 detail="생성된 메시지를 조회할 수 없습니다.",
             )
 
-        response_data = _serialize_message_row(row, reply_count=0, reactions=[])
-        event_payload = build_message_event_payload(response_data)
         if is_thread_reply and request.parent_message_id is not None:
             parent_reply_count = message_repository.count_active_replies_for_parent(
                 db, request.parent_message_id
             )
+
+        response_data = _serialize_message_row(
+            row,
+            reply_count=0,
+            reactions=[],
+            parent_reply_count=parent_reply_count,
+            mentioned_user_ids=mentioned_user_ids,
+        )
+        event_payload = build_message_event_payload(response_data)
+
+        if created_notifications:
+            notification_payloads = [
+                notification_service.build_notification_event_payload(
+                    notification=notif,
+                    notification_type=type_code,
+                    notification_type_name=type_name,
+                    channel_id=channel_id,
+                    parent_message_id=message.parent_message_id,
+                )
+                for notif, type_code, type_name in created_notifications
+            ]
 
     except HTTPException:
         db.rollback()
@@ -328,12 +394,15 @@ def create_message(
             {
                 "channel_id": channel_id,
                 "parent_message_id": request.parent_message_id,
-                "reply_count": parent_reply_count,
+                "reply_count": parent_reply_count or 0,
                 "reply": event_payload,
             },
         )
     else:
         emit_chat_message_after_commit(channel_id, event_payload)
+
+    if notification_payloads:
+        emit_notifications_after_commit(notification_payloads)
 
     return response_data
 
@@ -352,6 +421,7 @@ def create_thread_reply(
         request=MessageCreate(
             content=request.content,
             parent_message_id=parent_message_id,
+            mentions=request.mentions,
         ),
     )
 
@@ -509,14 +579,15 @@ def delete_message(
             )
 
         response_data = _serialize_message_rows_batch(db, [row], viewer_id=actor_id)[0]
-        if changed:
-            parent_reply_count = (
-                message_repository.count_active_replies_for_parent(
-                    db, parent_message_id
-                )
-                if parent_message_id is not None
-                else None
+        parent_reply_count = (
+            message_repository.count_active_replies_for_parent(
+                db, parent_message_id
             )
+            if parent_message_id is not None
+            else None
+        )
+        response_data["parent_reply_count"] = parent_reply_count
+        if changed:
             event_payload = {
                 "id": response_data["id"],
                 "channel_id": response_data["channel_id"],

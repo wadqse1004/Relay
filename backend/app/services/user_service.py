@@ -9,6 +9,10 @@ def get_users(db: Session) -> list[User]:
     return user_repository.find_all(db)
 
 
+def get_user_directory(db: Session) -> list[dict]:
+    return user_repository.find_active_user_directory(db)
+
+
 def get_user(db: Session, user_id: int) -> User:
     user = user_repository.find_by_id(db, user_id)
 

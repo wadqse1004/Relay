@@ -87,6 +87,19 @@ export default function NotificationBell() {
     if (item.entity_type === "ISSUE" && item.entity_id) {
       setIsOpen(false);
       navigate(`/issues?issueId=${item.entity_id}`);
+      return;
+    }
+
+    if (item.entity_type === "CHAT_MESSAGE" && item.channel_id) {
+      setIsOpen(false);
+      const params = new URLSearchParams({
+        channelId: String(item.channel_id),
+        messageId: String(item.entity_id),
+      });
+      if (item.parent_message_id) {
+        params.set("threadParentId", String(item.parent_message_id));
+      }
+      navigate(`/chat?${params.toString()}`);
     }
   };
 

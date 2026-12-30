@@ -19,6 +19,7 @@ type MessageListProps = {
   errorMessage: string;
   scrollToBottomTrigger: number;
   pendingNewCount?: number;
+  highlightedMessageId?: number | null;
   onLoadOlder: () => Promise<void>;
   onNearBottomChange?: (isNearBottom: boolean) => void;
   onJumpToLatest?: () => void;
@@ -42,6 +43,7 @@ export default function MessageList({
   errorMessage,
   scrollToBottomTrigger,
   pendingNewCount = 0,
+  highlightedMessageId = null,
   onLoadOlder,
   onNearBottomChange,
   onJumpToLatest,
@@ -82,6 +84,19 @@ export default function MessageList({
       }
     }
   }, [messages, scrollToBottomTrigger, onNearBottomChange]);
+
+  useLayoutEffect(() => {
+    const el = containerRef.current;
+    if (!el || highlightedMessageId == null) {
+      return;
+    }
+    const target = el.querySelector<HTMLElement>(
+      `[data-message-id="${highlightedMessageId}"]`
+    );
+    if (target && typeof target.scrollIntoView === "function") {
+      target.scrollIntoView({ block: "center", behavior: "smooth" });
+    }
+  }, [highlightedMessageId, messages]);
 
   const handleScroll = () => {
     const el = containerRef.current;
@@ -171,6 +186,7 @@ export default function MessageList({
                     message={message}
                     isOwn={message.sender_id === currentUserId}
                     isReadOnly={isReadOnly}
+                    isHighlighted={highlightedMessageId === message.id}
                     onEdit={onEditMessage}
                     onDelete={onDeleteMessage}
                     onToggleReaction={onToggleReaction}

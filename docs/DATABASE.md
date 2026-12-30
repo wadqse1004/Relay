@@ -62,7 +62,7 @@ Common Code Seed: `database/seed/006_notification_seed.sql`
 
 ### Notification Common Code Groups
 
-- `NOTIFICATION_TYPE`: `ISSUE_MENTION`
+- `NOTIFICATION_TYPE`: `ISSUE_MENTION`, `CHAT_MENTION` (Day 28-A 추가; `notifications` 테이블 스키마 변경 없이 `entity_type='CHAT_MESSAGE'`, `entity_id=messages.id`와 `LEFT OUTER JOIN messages`로 `channel_id`/`parent_message_id` 딥링크 메타데이터 제공)
 
 ## Chat / Channel Domain
 

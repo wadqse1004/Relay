@@ -1,3 +1,5 @@
+import type { MentionInput } from "./mention";
+
 export type ChannelType = "PUBLIC" | "PRIVATE" | "DIRECT";
 
 export type ChannelRole = "OWNER" | "ADMIN" | "MEMBER";
@@ -175,12 +177,15 @@ export type MessageItem = {
   created_at: string;
   updated_at: string;
   reply_count?: number;
+  parent_reply_count?: number | null;
+  mentioned_user_ids?: number[];
   reactions?: MessageReactionSummary[];
 };
 
 export type MessageCreateRequest = {
   content: string;
   parent_message_id?: number | null;
+  mentions?: MentionInput[];
 };
 
 export type MessageUpdateRequest = {

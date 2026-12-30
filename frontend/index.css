@@ -2986,3 +2986,364 @@ a {
 
 
 
+
+/* Day 28-A: Chat Mentions & Highlight */
+
+.chat-composer-input-anchor {
+  position: relative;
+}
+
+.chat-mention-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+
+.chat-mention-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  background: rgba(59, 130, 246, 0.14);
+  color: var(--primary-color, #2563eb);
+  border: 1px solid rgba(59, 130, 246, 0.28);
+}
+
+.chat-mention-chip-remove {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  padding: 0 2px;
+  font-size: 13px;
+  line-height: 1;
+}
+
+.chat-mention-dropdown {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: calc(100% + 6px);
+  max-height: 220px;
+  overflow-y: auto;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.18);
+  z-index: 40;
+  padding: 4px;
+}
+
+.chat-mention-state {
+  padding: 10px 12px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.chat-mention-option {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-primary);
+  cursor: pointer;
+  text-align: left;
+  font-size: 13px;
+}
+
+.chat-mention-option:hover,
+.chat-mention-option.active {
+  background: var(--bg-primary);
+}
+
+.chat-mention-option-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.chat-mention-option-main small {
+  color: var(--text-secondary);
+  font-size: 11px;
+}
+
+.chat-mention-type-badge {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: var(--bg-primary);
+  color: var(--text-secondary);
+  border: 1px solid var(--border-color);
+}
+
+.chat-mention-type-badge.all {
+  color: #dc2626;
+  border-color: rgba(220, 38, 38, 0.35);
+}
+
+.chat-mention-type-badge.department {
+  color: #0284c7;
+  border-color: rgba(2, 132, 199, 0.35);
+}
+
+.chat-mention-highlight {
+  display: inline;
+  padding: 0 3px;
+  border-radius: 4px;
+  font-weight: 600;
+  background: rgba(59, 130, 246, 0.16);
+  color: #2563eb;
+}
+
+[data-theme="dark"] .chat-mention-highlight {
+  background: rgba(96, 165, 250, 0.22);
+  color: #93c5fd;
+}
+
+.chat-message-item.highlighted .chat-message-bubble {
+  outline: 2px solid #3b82f6;
+  box-shadow: 0 0 0 4px rgba(59, 130, 246, 0.16);
+}
+
+.presence-last-seen.online-text {
+  color: #16a34a;
+  font-weight: 500;
+}
+
+.presence-last-seen.unknown-text {
+  color: var(--text-secondary);
+  font-style: italic;
+}
+
+/* Day 28-A: Read-only User Directory Page (UAT-003 / UAT-004) */
+
+.users-page {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.users-page-header h1 {
+  margin: 0 0 6px 0;
+  font-size: 24px;
+  color: var(--text-primary);
+}
+
+.users-page-header p {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 14px;
+}
+
+.users-notice-banner {
+  padding: 12px 16px;
+  border-radius: 10px;
+  font-size: 13px;
+  background: rgba(245, 158, 11, 0.12);
+  border: 1px solid rgba(245, 158, 11, 0.35);
+  color: var(--text-primary);
+}
+
+.users-summary-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 14px;
+}
+
+.users-summary-card {
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+  border-radius: 12px;
+  padding: 16px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.users-summary-card span {
+  font-size: 12px;
+  color: var(--text-secondary);
+  font-weight: 600;
+}
+
+.users-summary-card strong {
+  font-size: 26px;
+  color: var(--text-primary);
+  line-height: 1.2;
+}
+
+.users-summary-card.online strong {
+  color: #16a34a;
+}
+
+.users-summary-card.offline strong {
+  color: var(--text-secondary);
+}
+
+.users-summary-card small {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.users-card {
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+  border-radius: 12px;
+  padding: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.users-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.users-search-input {
+  flex: 1;
+  min-width: 220px;
+  max-width: 380px;
+  padding: 9px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  font-size: 14px;
+}
+
+.users-filter-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.users-filter-button {
+  padding: 7px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-primary);
+  color: var(--text-secondary);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.users-filter-button.active {
+  background: #2563eb;
+  border-color: #2563eb;
+  color: #ffffff;
+}
+
+.users-error {
+  padding: 10px 14px;
+  border-radius: 8px;
+  font-size: 13px;
+  background: rgba(239, 68, 68, 0.12);
+  border: 1px solid rgba(239, 68, 68, 0.35);
+  color: #dc2626;
+}
+
+.users-state-message {
+  padding: 32px 16px;
+  text-align: center;
+  color: var(--text-secondary);
+  font-size: 14px;
+}
+
+.users-table-wrapper {
+  overflow-x: auto;
+}
+
+.users-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 14px;
+}
+
+.users-table th,
+.users-table td {
+  padding: 12px 10px;
+  border-bottom: 1px solid var(--border-color);
+  text-align: left;
+  vertical-align: middle;
+}
+
+.users-table th {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.users-name-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.users-self-badge {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(37, 99, 235, 0.15);
+  color: #2563eb;
+}
+
+.users-empno-cell {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+.users-role-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.users-role-badge {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--bg-primary);
+  border: 1px solid var(--border-color);
+  color: var(--text-primary);
+}
+
+.users-role-badge.role-system_admin,
+.users-role-badge.role-manager {
+  color: #7c3aed;
+  border-color: rgba(124, 58, 237, 0.35);
+}
+
+.users-role-badge.role-developer {
+  color: #0284c7;
+  border-color: rgba(2, 132, 199, 0.35);
+}
+
+.users-last-seen-cell {
+  font-size: 13px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.users-last-seen-cell.status-online {
+  color: #16a34a;
+  font-weight: 600;
+}

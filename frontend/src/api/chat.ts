@@ -15,6 +15,7 @@ import type {
   MessageUpdateRequest,
   ThreadReplyListResponse,
 } from "../types/chat";
+import type { MentionInput, MentionTargetItem } from "../types/mention";
 
 export async function createChannel(
   payload: ChannelCreateRequest
@@ -145,11 +146,25 @@ export async function getThreadReplies(
 export async function createThreadReply(
   channelId: number,
   parentMessageId: number,
-  payload: { content: string }
+  payload: { content: string; mentions?: MentionInput[] }
 ): Promise<MessageItem> {
   const response = await apiClient.post<MessageItem>(
     `/api/channels/${channelId}/messages/${parentMessageId}/replies`,
     payload
+  );
+  return response.data;
+}
+
+export async function getChannelMentionTargets(
+  channelId: number,
+  q = "",
+  limit = 10
+): Promise<MentionTargetItem[]> {
+  const response = await apiClient.get<MentionTargetItem[]>(
+    `/api/channels/${channelId}/mention-targets`,
+    {
+      params: { q, limit },
+    }
   );
   return response.data;
 }

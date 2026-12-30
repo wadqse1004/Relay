@@ -13,6 +13,8 @@ class NotificationResponse(BaseModel):
     message: str
     entity_type: str
     entity_id: int
+    channel_id: int | None = None
+    parent_message_id: int | None = None
     is_read: bool
     read_at: datetime | None
     created_at: datetime

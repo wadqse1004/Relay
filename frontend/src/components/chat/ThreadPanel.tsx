@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 
 import type { MessageItem as ChatMessage } from "../../types/chat";
+import type { MentionInput } from "../../types/mention";
 import MessageComposer from "./MessageComposer";
 import MessageItem from "./MessageItem";
 
@@ -14,9 +15,10 @@ type ThreadPanelProps = {
   isLoadingOlder: boolean;
   hasMore: boolean;
   errorMessage: string;
+  highlightedReplyId?: number | null;
   onClose: () => void;
   onLoadOlder: () => Promise<void>;
-  onSendReply: (content: string) => Promise<void>;
+  onSendReply: (content: string, mentions?: MentionInput[]) => Promise<void>;
   onEditMessage: (messageId: number, content: string) => Promise<void>;
   onDeleteMessage: (messageId: number) => Promise<void>;
   onToggleReaction: (
@@ -36,6 +38,7 @@ export default function ThreadPanel({
   isLoadingOlder,
   hasMore,
   errorMessage,
+  highlightedReplyId = null,
   onClose,
   onLoadOlder,
   onSendReply,
@@ -134,6 +137,7 @@ export default function ThreadPanel({
                 isOwn={reply.sender_id === currentUserId}
                 isReadOnly={isChannelReadOnly}
                 isThreadReply
+                isHighlighted={highlightedReplyId === reply.id}
                 onEdit={onEditMessage}
                 onDelete={onDeleteMessage}
                 onToggleReaction={onToggleReaction}
@@ -146,11 +150,12 @@ export default function ThreadPanel({
       <div className="chat-thread-composer-wrapper">
         <MessageComposer
           key={`thread-${parentMessage.id}`}
+          channelId={parentMessage.channel_id}
           channelName={channelName}
           disabled={replyComposerDisabled}
           disabledReason={replyDisabledReason}
           ariaLabel="스레드 답글 입력"
-          placeholderText="스레드에 답글 보내기 (Enter 전송, Shift+Enter 줄바꿈)"
+          placeholderText="스레드에 답글 보내기 (@ 멘션, Enter 전송, Shift+Enter 줄바꿈)"
           submitLabel="답글"
           onSend={onSendReply}
         />

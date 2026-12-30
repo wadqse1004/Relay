@@ -31,6 +31,7 @@ const mockAddMessageReaction = vi.fn();
 const mockRemoveMessageReaction = vi.fn();
 const mockUpdateChannelReadPosition = vi.fn();
 const mockRemoveChannelMember = vi.fn();
+const mockGetChannelMentionTargets = vi.fn();
 const mockGetIssueUsers = vi.fn();
 
 const mockConnectSharedSocket = vi.fn();
@@ -97,6 +98,8 @@ vi.mock("../api/chat", () => ({
   updateChannelReadPosition: (...args: unknown[]) =>
     mockUpdateChannelReadPosition(...args),
   removeChannelMember: (...args: unknown[]) => mockRemoveChannelMember(...args),
+  getChannelMentionTargets: (...args: unknown[]) =>
+    mockGetChannelMentionTargets(...args),
   createChannel: vi.fn(),
   addChannelMember: vi.fn(),
 }));
@@ -1224,5 +1227,130 @@ describe("ChatPage", () => {
       ).toBeTruthy();
       expect(screen.queryByText("비공개 메시지")).toBeNull();
     });
+  });
+
+  it("UAT-001: never double-counts reply_count when chat:thread:reply:new arrives before REST reply response", async () => {
+    const ch = makeChannel(1, { name: "스레드-중복방지" });
+    const parentMsg = makeMessage(300, 1, "부모 메시지", { reply_count: 0 });
+    const replyDeferred = createDeferred<MessageItem>();
+    const createdReply = makeMessage(301, 1, "첫 답글", {
+      parent_message_id: 300,
+      parent_reply_count: 1,
+    });
+
+    mockGetChannels.mockResolvedValue([ch]);
+    mockGetChannel.mockResolvedValue(ch);
+    mockGetChannelMembers.mockResolvedValue([makeMember(3, 1)]);
+    mockGetChannelMessages.mockResolvedValue({
+      items: [parentMsg],
+      next_cursor: null,
+      has_more: false,
+    });
+    mockGetThreadReplies.mockResolvedValue({
+      parent_message: parentMsg,
+      items: [],
+      next_cursor: null,
+      has_more: false,
+    });
+    mockCreateThreadReply.mockReturnValueOnce(replyDeferred.promise);
+
+    render(<ChatPage />);
+    await waitFor(() => {
+      expect(screen.getByText("부모 메시지")).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "답글" }));
+    await waitFor(() => {
+      expect(screen.getByLabelText("스레드 패널")).toBeTruthy();
+    });
+
+    const threadPanel = screen.getByLabelText("스레드 패널");
+    const replyInput = within(threadPanel).getByLabelText("스레드 답글 입력");
+    fireEvent.change(replyInput, { target: { value: "첫 답글" } });
+    fireEvent.click(
+      within(threadPanel).getByRole("button", { name: /^답글$/ })
+    );
+
+    // Socket event arrives BEFORE REST response resolves (exact UAT-001 reproduction!)
+    await act(async () => {
+      emitThreadReplyNew({
+        channel_id: 1,
+        parent_message_id: 300,
+        reply_count: 1,
+        reply: createdReply,
+      });
+      // Duplicate socket event must also remain idempotent
+      emitThreadReplyNew({
+        channel_id: 1,
+        parent_message_id: 300,
+        reply_count: 1,
+        reply: createdReply,
+      });
+    });
+
+    // Now REST response resolves
+    await act(async () => {
+      replyDeferred.resolve(createdReply);
+    });
+
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "답글 1개" })).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "답글 2개" })).toBeNull();
+    });
+  });
+
+  it("UAT-002: supports @ mention autocomplete in MessageComposer, sends structured mentions, and highlights mention safely", async () => {
+    const ch = makeChannel(1, { name: "멘션-채널" });
+    mockGetChannels.mockResolvedValue([ch]);
+    mockGetChannel.mockResolvedValue(ch);
+    mockGetChannelMembers.mockResolvedValue([makeMember(3, 1), makeMember(2, 1)]);
+    mockGetChannelMessages.mockResolvedValue({
+      items: [],
+      next_cursor: null,
+      has_more: false,
+    });
+    mockGetChannelMentionTargets.mockResolvedValue([
+      {
+        target_type: "USER",
+        target_id: 2,
+        label: "김개발",
+        department_name: "개발팀",
+      },
+    ]);
+    mockSendChannelMessage.mockResolvedValue(
+      makeMessage(401, 1, "@김개발 안녕하세요", {
+        mentioned_user_ids: [2],
+      })
+    );
+
+    render(<ChatPage />);
+    await waitFor(() => {
+      expect(screen.getByLabelText("메시지 입력")).toBeTruthy();
+    });
+
+    const input = screen.getByLabelText("메시지 입력") as HTMLTextAreaElement;
+    fireEvent.change(input, { target: { value: "@김", selectionStart: 2 } });
+
+    await waitFor(() => {
+      expect(screen.getByRole("option", { name: /@김개발/ })).toBeTruthy();
+    });
+
+    fireEvent.mouseDown(screen.getByRole("option", { name: /@김개발/ }));
+    expect(input.value).toBe("@김개발 ");
+
+    fireEvent.change(input, {
+      target: { value: "@김개발 안녕하세요", selectionStart: 10 },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "전송" }));
+
+    await waitFor(() => {
+      expect(mockSendChannelMessage).toHaveBeenCalledWith(1, {
+        content: "@김개발 안녕하세요",
+        mentions: [{ target_type: "USER", target_id: 2 }],
+      });
+    });
+
+    const highlighted = document.querySelector(".chat-mention-highlight");
+    expect(highlighted?.textContent).toBe("@김개발");
   });
 });

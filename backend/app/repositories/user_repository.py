@@ -70,3 +70,53 @@ def find_active_role_codes_by_user_id(
     )
 
     return list(db.scalars(statement).all())
+
+
+def find_active_user_directory(db: Session) -> list[dict]:
+    """
+    활성 사용자 목록 + 부서명 + 활성 역할 코드를 배치 조회한다 (N+1 방지).
+    """
+    user_stmt = (
+        select(
+            User.id,
+            User.employee_no,
+            User.name,
+            User.department_id,
+            Department.name.label("department_name"),
+            User.is_active,
+        )
+        .outerjoin(Department, Department.id == User.department_id)
+        .where(User.is_active.is_(True))
+        .order_by(User.name.asc(), User.id.asc())
+    )
+    user_rows = db.execute(user_stmt).all()
+    if not user_rows:
+        return []
+
+    user_ids = [int(row.id) for row in user_rows]
+    role_stmt = (
+        select(UserRole.user_id, Role.code)
+        .join(Role, Role.id == UserRole.role_id)
+        .where(
+            UserRole.user_id.in_(user_ids),
+            UserRole.is_active.is_(True),
+            Role.is_active.is_(True),
+        )
+        .order_by(Role.id.asc())
+    )
+    roles_by_user: dict[int, list[str]] = {}
+    for uid, role_code in db.execute(role_stmt).all():
+        roles_by_user.setdefault(int(uid), []).append(str(role_code))
+
+    return [
+        {
+            "id": int(row.id),
+            "employee_no": row.employee_no,
+            "name": row.name,
+            "department_id": row.department_id,
+            "department_name": row.department_name,
+            "roles": roles_by_user.get(int(row.id), []),
+            "is_active": bool(row.is_active),
+        }
+        for row in user_rows
+    ]

@@ -1,10 +1,11 @@
 from datetime import datetime
 
-from sqlalchemy import func, select, update
+from sqlalchemy import and_, func, select, update
 from sqlalchemy.orm import Session
 
 from app.models.code_group import CodeGroup
 from app.models.common_code import CommonCode
+from app.models.message import Message
 from app.models.notification import Notification
 from app.models.user import User
 
@@ -73,10 +74,20 @@ def find_notifications_by_recipient(
             Notification,
             CommonCode.code.label("notification_type"),
             CommonCode.name.label("notification_type_name"),
+            Message.channel_id.label("channel_id"),
+            Message.parent_message_id.label("parent_message_id"),
         )
         .join(
             CommonCode,
             CommonCode.id == Notification.notification_type_id,
+        )
+        .outerjoin(
+            Message,
+            and_(
+                Notification.entity_type == "CHAT_MESSAGE",
+                Message.id == Notification.entity_id,
+                Message.is_active.is_(True),
+            ),
         )
         .where(
             Notification.recipient_id == recipient_id,

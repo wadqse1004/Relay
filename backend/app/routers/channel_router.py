@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Body, Depends, HTTPException, status
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
 from app.core.auth import get_current_user
@@ -13,7 +13,8 @@ from app.schemas.channel import (
     ChannelReadUpdateResponse,
     ChannelResponse,
 )
-from app.services import channel_service
+from app.schemas.mention import MentionTargetItem
+from app.services import channel_service, mention_service
 
 
 router = APIRouter(
@@ -155,4 +156,24 @@ def update_read_position(
         channel_id=channel_id,
         user_id=current_user.id,
         request=request,
+    )
+
+
+@router.get(
+    "/{channel_id}/mention-targets",
+    response_model=list[MentionTargetItem],
+)
+def get_channel_mention_targets(
+    channel_id: int,
+    q: str = "",
+    limit: int = Query(default=10, ge=1, le=50),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    return mention_service.search_channel_mention_targets(
+        db=db,
+        channel_id=channel_id,
+        current_user_id=current_user.id,
+        q=q,
+        limit=limit,
     )

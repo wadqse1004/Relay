@@ -8,6 +8,8 @@ export type NotificationItem = {
   message: string;
   entity_type: string;
   entity_id: number;
+  channel_id?: number | null;
+  parent_message_id?: number | null;
   is_read: boolean;
   read_at: string | null;
   created_at: string;

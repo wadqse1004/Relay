@@ -9,3 +9,4 @@ export const DashboardPage = lazy(() => import("../pages/DashboardPage"));
 export const IssuesPage = lazy(() => import("../pages/IssuesPage"));
 export const LeavePage = lazy(() => import("../pages/LeavePage"));
 export const LoginPage = lazy(() => import("../pages/LoginPage"));
+export const UsersPage = lazy(() => import("../pages/UsersPage"));

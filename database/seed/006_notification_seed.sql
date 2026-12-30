@@ -56,7 +56,8 @@ SELECT
 FROM code_groups cg
 JOIN (
     VALUES
-        ('ISSUE_MENTION', '이슈 멘션', '이슈 댓글에서 멘션됨', 1)
+        ('ISSUE_MENTION', '이슈 멘션', '이슈 댓글에서 멘션됨', 1),
+        ('CHAT_MENTION', '채팅 멘션', '채팅 메시지에서 멘션됨', 2)
 ) AS v(code, name, description, sort_order)
     ON TRUE
 WHERE cg.code = 'NOTIFICATION_TYPE'

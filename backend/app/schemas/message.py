@@ -2,11 +2,14 @@ from datetime import datetime
 
 from pydantic import BaseModel, Field
 
+from app.schemas.mention import MentionInput
+
 
 class MessageCreate(BaseModel):
     content: str
     sender_id: int | None = None
     parent_message_id: int | None = None
+    mentions: list[MentionInput] = Field(default_factory=list)
 
 
 class MessageUpdate(BaseModel):
@@ -39,6 +42,8 @@ class MessageResponse(BaseModel):
     created_at: datetime
     updated_at: datetime
     reply_count: int = 0
+    parent_reply_count: int | None = None
+    mentioned_user_ids: list[int] = Field(default_factory=list)
     reactions: list[MessageReactionSummary] = Field(default_factory=list)
 
 
@@ -51,6 +56,7 @@ class MessageListResponse(BaseModel):
 class ThreadReplyCreate(BaseModel):
     content: str
     sender_id: int | None = None
+    mentions: list[MentionInput] = Field(default_factory=list)
 
 
 class ThreadReplyListResponse(BaseModel):

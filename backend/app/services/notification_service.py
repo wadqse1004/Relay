@@ -3,14 +3,27 @@ from datetime import datetime
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
+from app.models.channel import Channel
 from app.models.issue import Issue
+from app.models.message import Message
 from app.models.notification import Notification
 from app.models.user import User
 from app.repositories import notification_repository
 
 
 def _serialize_notification_row(row) -> dict:
-    notification, notification_type, notification_type_name = row
+    if len(row) >= 5:
+        (
+            notification,
+            notification_type,
+            notification_type_name,
+            channel_id,
+            parent_message_id,
+        ) = row
+    else:
+        notification, notification_type, notification_type_name = row
+        channel_id = None
+        parent_message_id = None
 
     return {
         "id": notification.id,
@@ -22,6 +35,8 @@ def _serialize_notification_row(row) -> dict:
         "message": notification.message,
         "entity_type": notification.entity_type,
         "entity_id": notification.entity_id,
+        "channel_id": channel_id,
+        "parent_message_id": parent_message_id,
         "is_read": notification.is_read,
         "read_at": notification.read_at,
         "created_at": notification.created_at,
@@ -32,6 +47,8 @@ def build_notification_event_payload(
     notification: Notification,
     notification_type: str,
     notification_type_name: str,
+    channel_id: int | None = None,
+    parent_message_id: int | None = None,
 ) -> dict:
     return {
         "id": notification.id,
@@ -43,6 +60,8 @@ def build_notification_event_payload(
         "message": notification.message,
         "entity_type": notification.entity_type,
         "entity_id": notification.entity_id,
+        "channel_id": channel_id,
+        "parent_message_id": parent_message_id,
         "is_read": notification.is_read,
         "read_at": (
             notification.read_at.isoformat()
@@ -97,6 +116,77 @@ def create_issue_mention_notifications(
             message=message,
             entity_type="ISSUE",
             entity_id=issue.id,
+            is_read=False,
+            read_at=None,
+            is_active=True,
+            created_by=author.id,
+            created_at=created_at,
+            updated_by=author.id,
+            updated_at=created_at,
+        )
+
+        notification_repository.add_notification(db, notification)
+        created_notifications.append(
+            (notification, notification_type.code, notification_type.name)
+        )
+
+    return created_notifications
+
+
+def create_chat_mention_notifications(
+    db: Session,
+    channel: Channel,
+    message: Message,
+    author: User,
+    recipient_ids: list[int],
+    created_at: datetime,
+) -> list[tuple[Notification, str, str]]:
+    """
+    호출자(message_service)의 단일 트랜잭션 내부에서 실행된다.
+    PRIVATE 채널 메시지 원문 유출을 방지하기 위해 알림 텍스트에 메시지 본문을 포함하지 않는다.
+    """
+    unique_recipients = sorted(
+        {user_id for user_id in recipient_ids if user_id != author.id}
+    )
+
+    if not unique_recipients:
+        return []
+
+    notification_type = notification_repository.find_common_code(
+        db=db,
+        group_code="NOTIFICATION_TYPE",
+        code="CHAT_MENTION",
+    )
+
+    if notification_type is None:
+        raise HTTPException(
+            status_code=500,
+            detail="알림 유형 공통코드(CHAT_MENTION)를 찾을 수 없습니다.",
+        )
+
+    is_thread = message.parent_message_id is not None
+    title = (
+        "스레드 답글에서 멘션되었습니다"
+        if is_thread
+        else "채팅에서 멘션되었습니다"
+    )
+    body_text = (
+        f"{author.name}님이 #{channel.name} 채널 스레드에서 회원님을 멘션했습니다."
+        if is_thread
+        else f"{author.name}님이 #{channel.name} 채널에서 회원님을 멘션했습니다."
+    )
+
+    created_notifications: list[tuple[Notification, str, str]] = []
+
+    for recipient_id in unique_recipients:
+        notification = Notification(
+            recipient_id=recipient_id,
+            sender_id=author.id,
+            notification_type_id=notification_type.id,
+            title=title,
+            message=body_text,
+            entity_type="CHAT_MESSAGE",
+            entity_id=message.id,
             is_read=False,
             read_at=None,
             is_active=True,

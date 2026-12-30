@@ -1,5 +1,6 @@
 import axios from "axios";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useInRouterContext, useLocation } from "react-router-dom";
 
 import {
   addMessageReaction,
@@ -58,6 +59,7 @@ import type {
   SocketConnectionStatus,
 } from "../types/chat";
 import type { IssueUserOption } from "../types/issue";
+import type { MentionInput } from "../types/mention";
 import {
   applyDirectReactionResult,
   applyMessageDeleted,
@@ -88,7 +90,52 @@ function isDocumentVisible(): boolean {
   return typeof document === "undefined" || document.visibilityState === "visible";
 }
 
+function parsePositiveQueryInt(value: string | null): number | null {
+  if (!value || !/^\d+$/.test(value)) {
+    return null;
+  }
+  const num = Number(value);
+  return num > 0 ? num : null;
+}
+
+type ChatDeepLinkTarget = {
+  key: string;
+  channelId: number;
+  messageId: number | null;
+  threadParentId: number | null;
+};
+
+function parseChatDeepLink(search: string): ChatDeepLinkTarget | null {
+  if (!search) {
+    return null;
+  }
+  const params = new URLSearchParams(search);
+  const channelId = parsePositiveQueryInt(params.get("channelId"));
+  if (channelId === null) {
+    return null;
+  }
+  return {
+    key: search,
+    channelId,
+    messageId: parsePositiveQueryInt(params.get("messageId")),
+    threadParentId: parsePositiveQueryInt(params.get("threadParentId")),
+  };
+}
+
 export default function ChatPage() {
+  const inRouter = useInRouterContext();
+  if (inRouter) {
+    return <ChatPageWithRouter />;
+  }
+  return <ChatPageInner deepLinkSearch="" />;
+}
+
+function ChatPageWithRouter() {
+  const location = useLocation();
+  return <ChatPageInner deepLinkSearch={location.search} />;
+}
+
+function ChatPageInner({ deepLinkSearch }: { deepLinkSearch: string }) {
   const { user, accessToken } = useAuth();
   const currentUserId = user?.id ?? null;
 
@@ -120,11 +167,15 @@ export default function ChatPage() {
   const [isBrowseModalOpen, setIsBrowseModalOpen] = useState(false);
   const [scrollToBottomTrigger, setScrollToBottomTrigger] = useState(0);
   const [pendingNewCount, setPendingNewCount] = useState(0);
+  const [highlightedMessageId, setHighlightedMessageId] = useState<number | null>(
+    null
+  );
   const [connectionStatus, setConnectionStatus] =
     useState<SocketConnectionStatus>(() => getSocketConnectionStatus());
 
   const thread = useChatThread();
   const {
+    openThread,
     closeThread,
     syncOpenThreadOnReconnect,
     handleIncomingThreadReply,
@@ -141,7 +192,11 @@ export default function ChatPage() {
   const loadedChannelIdRef = useRef<number | null>(null);
   const lastSyncedReadMapRef = useRef<Map<number, number>>(new Map());
   const seenUnreadMessageIdsRef = useRef<Set<number>>(new Set());
+  const countedThreadReplyIdsRef = useRef<Set<number>>(new Set());
+  const countedDeletedReplyIdsRef = useRef<Set<number>>(new Set());
   const lastReactionTsMapRef = useRef<Map<number, number>>(new Map());
+  const handledDeepLinkKeyRef = useRef<string>("");
+  const pendingDeepLinkRef = useRef<ChatDeepLinkTarget | null>(null);
   const messagesRef = useRef<MessageItem[]>([]);
   const channelsRef = useRef<ChannelItem[]>([]);
   const isNearBottomRef = useRef(true);
@@ -311,7 +366,11 @@ export default function ChatPage() {
 
         lastSyncedReadMapRef.current = new Map();
         seenUnreadMessageIdsRef.current = new Set();
+        countedThreadReplyIdsRef.current = new Set();
+        countedDeletedReplyIdsRef.current = new Set();
         lastReactionTsMapRef.current = new Map();
+        handledDeepLinkKeyRef.current = "";
+        pendingDeepLinkRef.current = null;
 
         for (const ch of joined) {
           if (ch.last_read_message_id !== null) {
@@ -455,6 +514,49 @@ export default function ChatPage() {
           const latestMsg = mergedMessages[mergedMessages.length - 1];
           void syncReadPosition(targetChannelId, latestMsg.id, epoch);
         }
+
+        // 채팅 멘션 알림 딥링크 대상 메시지 강조 및 스레드 자동 오픈
+        const pendingLink = pendingDeepLinkRef.current;
+        if (pendingLink && pendingLink.channelId === targetChannelId) {
+          pendingDeepLinkRef.current = null;
+          if (pendingLink.messageId !== null) {
+            setHighlightedMessageId(pendingLink.messageId);
+          }
+          if (pendingLink.threadParentId !== null) {
+            const parentId = pendingLink.threadParentId;
+            const localParent = mergedMessages.find((m) => m.id === parentId);
+            if (localParent) {
+              setIsMemberPanelOpen(false);
+              void openThread(
+                targetChannelId,
+                localParent,
+                syncParentIntoMainList
+              );
+            } else {
+              void getChannelMessages(targetChannelId, { ids: [parentId] })
+                .then((res) => {
+                  if (
+                    epoch !== channelEpochRef.current ||
+                    activeChannelIdRef.current !== targetChannelId
+                  ) {
+                    return;
+                  }
+                  const fetchedParent = res.items.find((m) => m.id === parentId);
+                  if (fetchedParent) {
+                    setIsMemberPanelOpen(false);
+                    void openThread(
+                      targetChannelId,
+                      fetchedParent,
+                      syncParentIntoMainList
+                    );
+                  }
+                })
+                .catch(() => {
+                  // 권한 상실 또는 미존재 메시지는 무시
+                });
+            }
+          }
+        }
       } catch (error) {
         if (
           epoch !== channelEpochRef.current ||
@@ -482,7 +584,113 @@ export default function ChatPage() {
       leaveChatChannel(targetChannelId);
       closeThread();
     };
-  }, [selectedChannelId, currentUserId, syncReadPosition, closeThread]);
+  }, [
+    selectedChannelId,
+    currentUserId,
+    syncReadPosition,
+    openThread,
+    closeThread,
+    syncParentIntoMainList,
+  ]);
+
+  // 채팅 멘션 알림 클릭 시 /chat?channelId=...&messageId=...&threadParentId=... 딥링크 처리
+  useEffect(() => {
+    if (
+      currentUserId === null ||
+      loadedForUserId !== currentUserId ||
+      isLoadingChannels
+    ) {
+      return;
+    }
+
+    const target = parseChatDeepLink(deepLinkSearch);
+    if (!target || handledDeepLinkKeyRef.current === target.key) {
+      return;
+    }
+
+    let cancelled = false;
+
+    const applyDeepLink = async () => {
+      await Promise.resolve();
+      if (cancelled) {
+        return;
+      }
+      handledDeepLinkKeyRef.current = target.key;
+
+      const joinedChannel = channels.find((c) => c.id === target.channelId);
+      if (!joinedChannel) {
+        // 강퇴되었거나 접근 권한이 없는 채널(특히 PRIVATE 채널)의 알림 클릭 시 본문 노출 금지
+        setHighlightedMessageId(null);
+        setChannelNotice(
+          "접근 권한이 없거나 참여 중이지 않은 채널의 알림입니다."
+        );
+        return;
+      }
+
+      setChannelNotice("");
+      if (
+        selectedChannelId === target.channelId &&
+        loadedChannelIdRef.current === target.channelId
+      ) {
+        if (target.messageId !== null) {
+          setHighlightedMessageId(target.messageId);
+        }
+        if (target.threadParentId !== null) {
+          const parentId = target.threadParentId;
+          const localParent = messagesRef.current.find((m) => m.id === parentId);
+          if (localParent) {
+            setIsMemberPanelOpen(false);
+            void openThread(
+              target.channelId,
+              localParent,
+              syncParentIntoMainList
+            );
+          } else {
+            try {
+              const res = await getChannelMessages(target.channelId, {
+                ids: [parentId],
+              });
+              const fetchedParent = res.items.find((m) => m.id === parentId);
+              if (
+                !cancelled &&
+                fetchedParent &&
+                activeChannelIdRef.current === target.channelId
+              ) {
+                setIsMemberPanelOpen(false);
+                void openThread(
+                  target.channelId,
+                  fetchedParent,
+                  syncParentIntoMainList
+                );
+              }
+            } catch {
+              // 권한 상실 또는 미존재 메시지는 무시
+            }
+          }
+        }
+      } else {
+        pendingDeepLinkRef.current = target;
+        closeThread();
+        setSelectedChannelId(target.channelId);
+      }
+    };
+
+    void applyDeepLink();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    deepLinkSearch,
+    currentUserId,
+    loadedForUserId,
+    isLoadingChannels,
+    channels,
+    selectedChannelId,
+    openThread,
+    closeThread,
+    syncParentIntoMainList,
+  ]);
 
   // 브라우저 탭 활성화 시 현재 보고 있는 채널이 최하단이라면 읽음 위치 갱신
   useEffect(() => {
@@ -602,6 +810,9 @@ export default function ChatPage() {
       if (isDisposed || event.channel_id !== activeChannelIdRef.current) {
         return;
       }
+      if (event.parent_message_id !== null) {
+        countedDeletedReplyIdsRef.current.add(event.id);
+      }
       setMessages((prev) => {
         const next = applyMessageDeleted(prev, event);
         messagesRef.current = next;
@@ -614,6 +825,7 @@ export default function ChatPage() {
       if (isDisposed || event.channel_id !== activeChannelIdRef.current) {
         return;
       }
+      countedThreadReplyIdsRef.current.add(event.reply.id);
       setMessages((prev) => {
         const next = applyThreadReplyCount(
           prev,
@@ -1128,6 +1340,7 @@ export default function ChatPage() {
       return;
     }
     setChannelNotice("");
+    setHighlightedMessageId(null);
     setPendingNewCount(0);
     closeThread();
     setSelectedChannelId(channelId);
@@ -1199,7 +1412,10 @@ export default function ChatPage() {
     }
   };
 
-  const handleSendMessage = async (content: string) => {
+  const handleSendMessage = async (
+    content: string,
+    mentions?: MentionInput[]
+  ) => {
     if (selectedChannelId === null) {
       return;
     }
@@ -1208,7 +1424,10 @@ export default function ChatPage() {
     const targetChannelId = selectedChannelId;
 
     try {
-      const created = await sendChannelMessage(targetChannelId, { content });
+      const created = await sendChannelMessage(targetChannelId, {
+        content,
+        ...(mentions && mentions.length > 0 ? { mentions } : {}),
+      });
 
       if (
         epoch !== channelEpochRef.current ||
@@ -1287,11 +1506,24 @@ export default function ChatPage() {
         setMessages((prev) => {
           let next = mergeRefreshedMessages(prev, [deleted]);
           if (deleted.parent_message_id !== null) {
-            next = next.map((m) =>
-              m.id === deleted.parent_message_id
-                ? { ...m, reply_count: Math.max(0, (m.reply_count ?? 1) - 1) }
-                : m
-            );
+            if (
+              deleted.parent_reply_count !== null &&
+              deleted.parent_reply_count !== undefined
+            ) {
+              countedDeletedReplyIdsRef.current.add(deleted.id);
+              next = applyThreadReplyCount(
+                next,
+                deleted.parent_message_id,
+                deleted.parent_reply_count
+              );
+            } else if (!countedDeletedReplyIdsRef.current.has(deleted.id)) {
+              countedDeletedReplyIdsRef.current.add(deleted.id);
+              next = next.map((m) =>
+                m.id === deleted.parent_message_id
+                  ? { ...m, reply_count: Math.max(0, (m.reply_count ?? 1) - 1) }
+                  : m
+              );
+            }
           }
           messagesRef.current = next;
           return next;
@@ -1365,14 +1597,28 @@ export default function ChatPage() {
   );
 
   const handleSendThreadReply = useCallback(
-    async (content: string) => {
-      await thread.sendReply(content, (parentId) => {
+    async (content: string, mentions?: MentionInput[]) => {
+      await thread.sendReply(content, mentions, (parentId, created) => {
         setMessages((prev) => {
-          const next = prev.map((m) =>
-            m.id === parentId
-              ? { ...m, reply_count: (m.reply_count ?? 0) + 1 }
-              : m
-          );
+          let next = prev;
+          if (
+            created.parent_reply_count !== null &&
+            created.parent_reply_count !== undefined
+          ) {
+            countedThreadReplyIdsRef.current.add(created.id);
+            next = applyThreadReplyCount(
+              prev,
+              parentId,
+              created.parent_reply_count
+            );
+          } else if (!countedThreadReplyIdsRef.current.has(created.id)) {
+            countedThreadReplyIdsRef.current.add(created.id);
+            next = prev.map((m) =>
+              m.id === parentId
+                ? { ...m, reply_count: (m.reply_count ?? 0) + 1 }
+                : m
+            );
+          }
           messagesRef.current = next;
           return next;
         });
@@ -1590,6 +1836,7 @@ export default function ChatPage() {
                   errorMessage={visibleMessagesError}
                   scrollToBottomTrigger={scrollToBottomTrigger}
                   pendingNewCount={pendingNewCount}
+                  highlightedMessageId={highlightedMessageId}
                   onLoadOlder={handleLoadOlderMessages}
                   onNearBottomChange={handleNearBottomChange}
                   onJumpToLatest={handleJumpToLatest}
@@ -1601,6 +1848,7 @@ export default function ChatPage() {
 
                 <MessageComposer
                   key={activeChannel.id}
+                  channelId={activeChannel.id}
                   channelName={activeChannel.name}
                   disabled={composerDisabled}
                   disabledReason={composerDisabledReason}
@@ -1636,6 +1884,7 @@ export default function ChatPage() {
                     isLoadingOlder={thread.isLoadingOlder}
                     hasMore={thread.hasMore}
                     errorMessage={thread.errorMessage}
+                    highlightedReplyId={highlightedMessageId}
                     onClose={closeThread}
                     onLoadOlder={thread.loadOlderReplies}
                     onSendReply={handleSendThreadReply}

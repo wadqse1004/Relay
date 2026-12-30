@@ -1,4 +1,10 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type ReactNode,
+} from "react";
 
 import { usePresence } from "../../hooks/usePresence";
 import type { MessageItem as ChatMessage } from "../../types/chat";
@@ -9,6 +15,38 @@ import {
 import PresenceIndicator from "../PresenceIndicator";
 
 const MAX_MESSAGE_LENGTH = 4000;
+const MENTION_TOKEN_REGEX = /(^|\s)(@[A-Za-z0-9가-힣_-]+)/g;
+
+function renderSafeContentWithMentions(content: string): ReactNode[] {
+  const nodes: ReactNode[] = [];
+  let lastIndex = 0;
+  let keyIdx = 0;
+
+  for (const match of content.matchAll(MENTION_TOKEN_REGEX)) {
+    const fullMatch = match[0];
+    const leadingSpace = match[1] ?? "";
+    const mentionToken = match[2] ?? "";
+    const matchIndex = match.index ?? 0;
+    const tokenStart = matchIndex + leadingSpace.length;
+
+    if (tokenStart > lastIndex) {
+      nodes.push(content.slice(lastIndex, tokenStart));
+    }
+
+    nodes.push(
+      <span key={`mention-${keyIdx++}`} className="chat-mention-highlight">
+        {mentionToken}
+      </span>
+    );
+    lastIndex = matchIndex + fullMatch.length;
+  }
+
+  if (lastIndex < content.length) {
+    nodes.push(content.slice(lastIndex));
+  }
+
+  return nodes.length > 0 ? nodes : [content];
+}
 
 type MessageItemProps = {
   message: ChatMessage;
@@ -16,6 +54,7 @@ type MessageItemProps = {
   isReadOnly?: boolean;
   isThreadReply?: boolean;
   isThreadParentPreview?: boolean;
+  isHighlighted?: boolean;
   onEdit?: (messageId: number, content: string) => Promise<void>;
   onDelete?: (messageId: number) => Promise<void>;
   onToggleReaction?: (
@@ -32,6 +71,7 @@ export default function MessageItem({
   isReadOnly = false,
   isThreadReply = false,
   isThreadParentPreview = false,
+  isHighlighted = false,
   onEdit,
   onDelete,
   onToggleReaction,
@@ -193,7 +233,9 @@ export default function MessageItem({
     <article
       className={`chat-message-item ${isOwn ? "own" : "other"} ${
         message.is_deleted ? "deleted" : ""
-      } ${isThreadParentPreview ? "thread-parent-preview" : ""}`}
+      } ${isThreadParentPreview ? "thread-parent-preview" : ""} ${
+        isHighlighted ? "highlighted" : ""
+      }`}
       data-message-id={message.id}
     >
       <div className="chat-message-bubble">
@@ -260,8 +302,10 @@ export default function MessageItem({
             </div>
           </div>
         ) : (
-          /* XSS 방지를 위해 React 텍스트 노드로 안전하게 렌더링 */
-          <p className="chat-message-content">{message.content}</p>
+          /* XSS 방지를 위해 React 텍스트 노드 + 안전한 멘션 하이라이트만 렌더링 */
+          <p className="chat-message-content">
+            {renderSafeContentWithMentions(message.content)}
+          </p>
         )}
 
         {actionError && (

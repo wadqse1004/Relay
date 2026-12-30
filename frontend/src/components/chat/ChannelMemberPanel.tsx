@@ -271,16 +271,14 @@ export default function ChannelMemberPanel({
                         ? ` · ${member.department_name}`
                         : ""}
                     </span>
-                    {memberPresence.status === "OFFLINE" && (
-                      <div className="chat-member-last-seen">
-                        <PresenceIndicator
-                          status={memberPresence.status}
-                          lastSeenAt={memberPresence.last_seen_at}
-                          showLastSeen
-                          size="sm"
-                        />
-                      </div>
-                    )}
+                    <div className="chat-member-last-seen">
+                      <PresenceIndicator
+                        status={memberPresence.status}
+                        lastSeenAt={memberPresence.last_seen_at}
+                        showLastSeen
+                        size="sm"
+                      />
+                    </div>
                   </div>
 
                   {showKick && (
