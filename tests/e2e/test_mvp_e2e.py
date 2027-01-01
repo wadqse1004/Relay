@@ -11,7 +11,7 @@ Relay Day 21 — Multi-Browser MVP E2E Integration Test Suite
 """
 
 import asyncio
-from datetime import timedelta
+from datetime import date, timedelta
 import json
 import os
 import shutil
@@ -292,15 +292,32 @@ async def run_mvp_e2e() -> None:
 
     created_issue_ids: list[int] = []
     created_leave_doc_ids: list[int] = []
+    current_year = date.today().year
+    created_temp_balance_id: int | None = None
 
     with SessionLocal() as db:
         orig_bal = db.execute(
             sa.text(
                 "SELECT id, used_days, remaining_days FROM leave_balances "
-                "WHERE user_id = 3 AND year = 2026"
-            )
+                "WHERE user_id = 3 AND year = :yr"
+            ),
+            {"yr": current_year},
         ).mappings().first()
-        original_balance = dict(orig_bal) if orig_bal else None
+        if orig_bal:
+            original_balance = dict(orig_bal)
+        else:
+            new_row = db.execute(
+                sa.text(
+                    "INSERT INTO leave_balances (user_id, year, total_days, used_days, remaining_days) "
+                    "VALUES (3, :yr, 15.00, 1.00, 14.00) "
+                    "RETURNING id, used_days, remaining_days"
+                ),
+                {"yr": current_year},
+            ).mappings().first()
+            db.commit()
+            assert new_row is not None
+            created_temp_balance_id = int(new_row["id"])
+            original_balance = dict(new_row)
 
     b1 = CDPBrowser("browser1", 9224)
     b2 = CDPBrowser("browser2", 9225)
@@ -356,8 +373,8 @@ async def run_mvp_e2e() -> None:
                 el.dispatchEvent(new Event('input', {{ bubbles: true }}));
               }};
               const dates = document.querySelectorAll('.leave-request-form input[type="date"]');
-              setVal(dates[0], '2026-12-28');
-              setVal(dates[1], '2026-12-28');
+              setVal(dates[0], '{current_year}-12-28');
+              setVal(dates[1], '{current_year}-12-28');
               setVal(document.querySelector('.leave-request-form textarea'), {json.dumps(leave_reason)});
               document.querySelector('.leave-submit-button').click();
               return true;
@@ -420,7 +437,8 @@ async def run_mvp_e2e() -> None:
 
         with SessionLocal() as db:
             rem_after = db.execute(
-                sa.text("SELECT remaining_days FROM leave_balances WHERE user_id = 3 AND year = 2026")
+                sa.text("SELECT remaining_days FROM leave_balances WHERE user_id = 3 AND year = :yr"),
+                {"yr": current_year},
             ).scalar()
             assert float(rem_after) == float(original_balance["remaining_days"]) - 1.0
         print("[PASS] Scenario A: Leave request -> 1st/2nd approval -> balance deducted -> duplicate blocked")
@@ -733,7 +751,12 @@ async def run_mvp_e2e() -> None:
                     sa.text("DELETE FROM approval_documents WHERE id = ANY(:ids)"),
                     {"ids": created_leave_doc_ids},
                 )
-            if original_balance:
+            if created_temp_balance_id is not None:
+                db.execute(
+                    sa.text("DELETE FROM leave_balances WHERE id = :id"),
+                    {"id": created_temp_balance_id},
+                )
+            elif original_balance:
                 db.execute(
                     sa.text(
                         "UPDATE leave_balances SET used_days = :u, remaining_days = :r WHERE id = :id"

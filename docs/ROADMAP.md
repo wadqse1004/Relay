@@ -441,6 +441,15 @@
 - [x] **[UAT-005 / UAT-006] 읽음·미읽음 및 다중 탭 Presence 검증**: 교차 채널 미읽음 증가/읽음 초기화/본인·삭제·스레드 제외 및 동일 사용자 다중 브라우저(Node A + Node B) Presence 유지/종료·Last Seen 정합성 E2E 및 단위 검증 완료
 - [x] 전체 회귀 및 UAT 테스트 통과: Backend **67/67 PASS**, Frontend **47/47 PASS** (`lint`/`build` PASS), E2E **8/8 스위트 PASS** (신규 `tests/e2e/test_uat_feedback_e2e.py` 포함)
 
+## Day 28-B — Notification UX Enhancement
+
+- [x] **[UAT-007] Relay 전용 독자 알림음 3종 합성 및 검증**: Python 표준 라이브러리(`wave`, `math`, `struct`) 기반 재생성 스크립트([generate_notification_sounds.py](file:///Users/parksj/Documents/Relay/scripts/generate_notification_sounds.py))로 외부 음원·다운로드·Discord 복제 없이 Mono 16-bit 44,100 Hz PCM WAV 3종 생성(`relay-classic.wav` 0.38s/33.5 KB, `relay-soft.wav` 0.50s/44.1 KB, `relay-digital.wav` 0.28s/24.7 KB; 클리핑 0건, RMS 균형 0.16, 경계 페이드 무클릭) 및 정적 제공·헤더 무결성 테스트 추가
+- [x] **실시간 알림음 모듈(`notificationSound.ts` / `useNotificationSound.ts`)**: 선택 음원·볼륨(0~100%) 재생, 1초 Cooldown 및 동일 음원 중첩·ID 중복 방지, 미리 듣기(DB 알림 미생성), 브라우저 자동재생 정책(`NotAllowedError`) 안전 처리(Unhandled Promise Rejection 0건), 로그아웃/계정 전환 시 재생·상태 정리
+- [x] **[UAT-008] 화면 우측 하단 Toast Notification(`NotificationToastContainer.tsx`)**: Slide-up 등장/Slide-down 퇴장 애니메이션, `prefers-reduced-motion` 및 `aria-live="polite"` 접근성, 포커스 비탈취, Hover/Focus 자동 종료 타이머 일시정지·재개, 수동 닫기/자동 종료 시 읽음 미처리, 클릭 시 `NotificationBell`과 공유 `markAsRead` + 이슈/채팅/스레드 딥링크 이동, 최대 3건 동시 표시 + 최대 10건 bounded 큐, 안전한 텍스트 렌더링(PRIVATE 채널 원문 비노출·HTML 미주입), Light/Dark 테마 및 반응형 지원
+- [x] **[UAT-009 / UAT-010] 사용자별 알림 설정(`NotificationSettingsModal.tsx` / `notificationSettings.ts`)**: Header 및 NotificationBell 드롭다운에서 접근, 알림음 ON/OFF·3종 음원·볼륨·미리 듣기·Toast ON/OFF·유지 시간(3/5/10초)·기본값 복원, `localStorage`(`relay:notification-settings:{user_id}`) 기반 사용자별 격리 영속화(DB 스키마 무변경), `storage` 이벤트 + `BroadcastChannel` 동일 브라우저 탭 설정 동기화, 손상 JSON/범위 초과 값 안전 복구
+- [x] **[UAT-011] 동일 브라우저 다중 탭 중복 알림 방지(`notificationTabCoordinator.ts`)**: 기존 공유 Socket.IO 단일 연결 유지, `NotificationProvider` 기반 `useNotifications` 상태 공유 및 실시간 `notification:new`(`ISSUE_MENTION`/`CHAT_MENTION`) 전용 트리거 분리(초기 로그인·새로고침·Socket 재연결·Redis 장애 복구 REST 동기화 시 음원/Toast 미발생), `navigator.locks` Web Locks API + bounded `localStorage` Claim + `BroadcastChannel` + 탭 우선순위(`focused > visible > fallback`)로 다중 탭 중 대표 1개 탭에서만 알림음/Toast 실행 및 대표 탭 종료 시 자동 인계
+- [x] 전체 검증 통과: Backend **69/69 PASS**(WAV 무결성 2건 포함), Frontend **66/66 PASS** (`lint`/`build` PASS), E2E **9/9 스위트 PASS** (신규 `tests/e2e/test_notification_ux_e2e.py` Scenarios A–F 포함; Day 28-A + Day 28-B 통합 사용자 수동 검수 대기)
+
 ## Backlog (Post-MVP)
 
 - [ ] Day 29: 전체 서비스 Docker Compose + Nginx Load Balancer (WebSocket Upgrade, Sticky Session, `TZ=UTC`) 배포 구성

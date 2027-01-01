@@ -7,7 +7,7 @@
 - **인증 / 권한**: JWT Access Token 인증(`POST /api/auth/login`, `GET /api/auth/me`), `AuthContext` / `ProtectedRoute`, 역할(`roles`, `user_roles`) 기반 서버 권한 제어
 - **연차 / 전자결재**: 연차 잔액 조회, 휴가 신청, 순차 결재함 조회, 승인/반려, PostgreSQL Row-Level Lock 기반 동시성·원자성 보장
 - **이슈 관리**: 이슈 등록, 동적 공통코드 필터/조회, `PATCH /api/issues/{issue_id}` 상태·담당자·우선순위 변경, 상태 전이 규칙 및 `issue_histories` 변경 이력, 댓글 및 내부 메모(`is_internal`)
-- **멘션 / 실시간 알림**: `USER` / `DEPARTMENT` / `ALL` 멘션 Autocomplete, JWT 인증 Socket.IO 사용자별 Room(`user:{user_id}`), 실시간 알림 Bell/Dropdown, 단건/전체 읽음, 오프라인 재연결 REST 복구, 전체 미읽음 건수(`99+`)
+- **멘션 / 실시간 알림 및 알림 UX (Day 19–21, 28-B)**: `USER` / `DEPARTMENT` / `ALL` 멘션 Autocomplete, JWT 인증 Socket.IO 사용자별 Room(`user:{user_id}`), 실시간 알림 Bell/Dropdown, 단건/전체 읽음, 오프라인 재연결 REST 복구, 전체 미읽음 건수(`99+`), Python stdlib 합성 Relay 전용 알림음 3종(`relay-classic.wav`, `relay-soft.wav`, `relay-digital.wav`), 화면 우측 하단 Toast Notification(최대 3건 스택 + bounded 큐, Hover/Focus 일시정지, 클릭 시 읽음+딥링크, PRIVATE 원문 비노출), 사용자별 알림 설정 모달(`localStorage` 격리 영속화·탭 동기화·미리 듣기), 동일 브라우저 프로필 다중 탭 중복 알림 방지(`navigator.locks` + `focused > visible > fallback` 대표 탭 선출)
 - **채팅 / 채널 (Day 22–25, 28-A)**: `channels`, `channel_members`, `messages`, `message_reactions` DB/ORM, Channel/Message/Thread/Reaction/Read/Mention REST API (`PATCH/DELETE /api/channels/{id}/messages/{msg_id}`, `GET/POST .../replies`, `PUT/DELETE .../reactions`, `PATCH /api/channels/{id}/read`, `GET /api/channels/{id}/mention-targets`, 마지막 멤버 탈퇴 시 자동 보관, `FOR SHARE`/`FOR UPDATE` 동시성 제어, PostgreSQL 기준 채널별 `unread_count`, 서버 authoritative `parent_reply_count`), `/chat` Slack 스타일 실시간 채팅 UI (인라인 메시지 수정/Soft Delete, 1단계 우측 스레드 패널, 8종 이모지 리액션, `@사용자`/`@부서`/`@all` 채널 멘션 자동완성·강조·실시간 알림·채널/스레드 딥링크, 공용 JWT Socket.IO, 겹침 구간 `after_id` + 로드 메시지 `ids` 재연결 복구, 스마트 스크롤, Light/Dark Mode)
 - **사용자 Presence 및 조회 전용 디렉터리 (Day 26–28-A)**: `PresenceStore` Protocol (`InMemoryPresenceStore` / Lua Script 기반 `RedisPresenceStore`), `RelayAsyncRedisManager(socketio.AsyncRedisManager)` 기반 멀티 인스턴스 실시간 채팅·알림·Presence 공유, 원격 강퇴 브로드캐스트 + 수신 노드 `_handle_emit` DB 권한 최종 재검증, ZSET 만료 인덱스 + `sid_meta` + Heartbeat TTL 갱신 + 주기적 고아 세션 Sweeper(`SIGKILL` 복구), 조건부 단조 `users.last_seen_at` 영속화, Redis 장애 시 split-brain 방지(`503` / `UNKNOWN`) 및 복구 자동 재등록, `PresenceProvider`·`PresenceIndicator` (`Header`, `ChannelMemberPanel`, `MessageItem`), `/users` 조회 전용 사용자 목록(`GET /api/users/directory`, 실시간 ONLINE/OFFLINE/UNKNOWN·Last Seen 상대시간+정확시각 Tooltip·검색/필터)
 - **Backlog (미구현 메뉴)**: `/departments` (사이드바 `준비 중` 표시 및 안내 페이지 연결), `/users` 등록·수정·삭제 CRUD
@@ -25,6 +25,7 @@
 /backend    # FastAPI + SQLAlchemy + Socket.IO ASGI
 /database   # PostgreSQL DDL & Seed SQL
 /tests/e2e  # Multi-browser Headless Chrome E2E tests
+/scripts    # Asset generation scripts (Relay notification WAV sounds)
 /docs       # AGENTS.md, ROADMAP.md, DATABASE.md
 ```
 
@@ -97,19 +98,19 @@ npm run dev
 ## 테스트 실행 방법
 
 ### Backend 통합 / 권한 / Socket.IO / 동시성 / 채팅 / Presence / Redis 분산 / 안정화 / UAT 테스트
-PostgreSQL `Relay` 및 Redis `Relay-Redis` 컨테이너가 실행 중이어야 하며, 테스트 생성 데이터 및 테스트 전용 Redis Key Prefix는 종료 시 자동 정리됩니다 (`backend/tests/` 12개 스위트, 67개 테스트).
+PostgreSQL `Relay` 및 Redis `Relay-Redis` 컨테이너가 실행 중이어야 하며, 테스트 생성 데이터 및 테스트 전용 Redis Key Prefix는 종료 시 자동 정리됩니다 (`backend/tests/` 13개 스위트, 69개 테스트).
 ```bash
 cd backend
 .venv/bin/python -m compileall -q app tests
-# 전체 테스트 (기존 63개 + Day 28-A UAT 회귀 4개)
+# 전체 테스트 (기존 67개 + Day 28-B WAV 음원 무결성 2개)
 .venv/bin/python -m unittest discover -s tests -v
 
-# Redis 분산, 안정화 및 UAT 회귀 테스트만 개별 실행
-.venv/bin/python -m unittest tests/test_redis_presence.py tests/test_distributed_socketio.py tests/test_stabilization_and_security.py tests/test_uat_feedback.py -v
+# Redis 분산, 안정화, UAT 회귀 및 알림음 자산 테스트만 개별 실행
+.venv/bin/python -m unittest tests/test_redis_presence.py tests/test_distributed_socketio.py tests/test_stabilization_and_security.py tests/test_uat_feedback.py tests/test_notification_sound_assets.py -v
 ```
 
 ### Frontend 단위 테스트 / 정적 검사 / 빌드
-`vitest` 8개 테스트 파일(47개 테스트), ESLint, TypeScript + Vite Build(라우트 기반 `React.lazy` 코드 스플리팅 적용, 메인 번들 `439 kB` / 500 kB 경고 0건)를 실행합니다.
+`vitest` 12개 테스트 파일(66개 테스트), ESLint, TypeScript + Vite Build(라우트 기반 `React.lazy` 코드 스플리팅 적용, 메인 번들 `465 kB` / 500 kB 경고 0건)를 실행합니다.
 ```bash
 cd frontend
 npm test
@@ -120,6 +121,9 @@ npm run build
 ### 다중 브라우저 E2E 테스트
 PostgreSQL `Relay`, Redis `Relay-Redis`(분산 E2E), Docker(격리 Redis 장애 복구 테스트) 및 Google Chrome 설치(`CHROME_BIN`으로 경로 지정 가능)가 필요합니다.
 ```bash
+# 알림 UX 통합 E2E (Day 28-B: 3종 WAV 정적 제공, 채팅/스레드/이슈 Toast+알림음 딥링크, 설정 모달·미리듣기·새로고침 유지, 동일 프로필 다중 탭 중복 방지·인계, Redis 장애 복구 과거 알림 무알림, 계정 격리·PRIVATE 보호)
+backend/.venv/bin/python tests/e2e/test_notification_ux_e2e.py
+
 # UAT 피드백 통합 E2E (Day 28-A: 스레드 답글 수 1개 정확성, 채팅 멘션·딥링크·강퇴 격리, /users 디렉터리·Last Seen, 미읽음, 다중 탭 교차 노드 Presence)
 backend/.venv/bin/python tests/e2e/test_uat_feedback_e2e.py
 

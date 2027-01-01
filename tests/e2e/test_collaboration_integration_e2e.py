@@ -121,6 +121,7 @@ async def run_collaboration_integration_e2e() -> None:
 
     # DB 원본 상태 스냅샷 (last_seen_at 및 당해 연차 잔액 보존)
     current_year = date.today().year
+    created_temp_balance_id: int | None = None
     with SessionLocal() as db:
         rows = db.execute(
             sa.text("SELECT id, last_seen_at FROM users WHERE id IN (1, 2, 3)")
@@ -129,14 +130,24 @@ async def run_collaboration_integration_e2e() -> None:
 
         bal_rows = db.execute(
             sa.text(
-                "SELECT id, used_days, remaining_days FROM leave_balances "
+                "SELECT id, user_id, used_days, remaining_days FROM leave_balances "
                 "WHERE user_id IN (1, 2, 3) AND year = :yr"
             ),
             {"yr": current_year},
         ).all()
         original_balances = {
-            int(bid): (used, rem) for bid, used, rem in bal_rows
+            int(bid): (used, rem) for bid, _, used, rem in bal_rows
         }
+        if not any(int(uid) == 3 for _, uid, _, _ in bal_rows):
+            temp_bal_id = db.execute(
+                sa.text(
+                    "INSERT INTO leave_balances (user_id, year, total_days, used_days, remaining_days) "
+                    "VALUES (3, :yr, 15.00, 1.00, 14.00) RETURNING id"
+                ),
+                {"yr": current_year},
+            ).scalar()
+            db.commit()
+            created_temp_balance_id = int(temp_bal_id)
 
     common_backend_env = os.environ.copy()
     common_backend_env.update(
@@ -854,6 +865,11 @@ async def run_collaboration_integration_e2e() -> None:
                 db.execute(
                     sa.text("DELETE FROM approval_documents WHERE id = ANY(:dids)"),
                     {"dids": created_doc_ids},
+                )
+            if created_temp_balance_id is not None:
+                db.execute(
+                    sa.text("DELETE FROM leave_balances WHERE id = :bid"),
+                    {"bid": created_temp_balance_id},
                 )
             for bid, (used, rem) in original_balances.items():
                 db.execute(

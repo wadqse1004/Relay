@@ -1,29 +1,15 @@
 import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 
-import { useAuth } from "../hooks/useAuth";
-import { useNotifications } from "../hooks/useNotifications";
+import { useNotificationCenter } from "../hooks/useNotificationCenter";
 import type { NotificationItem } from "../types/notification";
-
-function formatNotificationTime(value: string): string {
-  const date = new Date(value);
-
-  if (Number.isNaN(date.getTime())) {
-    return value;
-  }
-
-  const year = date.getFullYear();
-  const month = String(date.getMonth() + 1).padStart(2, "0");
-  const day = String(date.getDate()).padStart(2, "0");
-  const hours = String(date.getHours()).padStart(2, "0");
-  const minutes = String(date.getMinutes()).padStart(2, "0");
-
-  return `${year}-${month}-${day} ${hours}:${minutes}`;
-}
+import {
+  formatNotificationTime,
+  getNotificationTargetPath,
+} from "../utils/notificationNavigation";
 
 export default function NotificationBell() {
   const navigate = useNavigate();
-  const { user, accessToken } = useAuth();
   const [isOpen, setIsOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement | null>(null);
 
@@ -36,7 +22,8 @@ export default function NotificationBell() {
     refresh,
     markAsRead,
     markAllAsRead,
-  } = useNotifications(user?.id ?? null, accessToken);
+    openSettings,
+  } = useNotificationCenter();
 
   useEffect(() => {
     if (!isOpen) {
@@ -76,6 +63,11 @@ export default function NotificationBell() {
     }
   };
 
+  const handleOpenSettings = () => {
+    setIsOpen(false);
+    openSettings();
+  };
+
   const handleNotificationClick = async (item: NotificationItem) => {
     if (!item.is_read) {
       const ok = await markAsRead(item);
@@ -84,22 +76,10 @@ export default function NotificationBell() {
       }
     }
 
-    if (item.entity_type === "ISSUE" && item.entity_id) {
+    const targetPath = getNotificationTargetPath(item);
+    if (targetPath) {
       setIsOpen(false);
-      navigate(`/issues?issueId=${item.entity_id}`);
-      return;
-    }
-
-    if (item.entity_type === "CHAT_MESSAGE" && item.channel_id) {
-      setIsOpen(false);
-      const params = new URLSearchParams({
-        channelId: String(item.channel_id),
-        messageId: String(item.entity_id),
-      });
-      if (item.parent_message_id) {
-        params.set("threadParentId", String(item.parent_message_id));
-      }
-      navigate(`/chat?${params.toString()}`);
+      navigate(targetPath);
     }
   };
 
@@ -155,14 +135,23 @@ export default function NotificationBell() {
               )}
             </div>
 
-            <button
-              type="button"
-              className="notification-read-all-button"
-              onClick={() => void markAllAsRead()}
-              disabled={unreadCount === 0 || isMarkingAll}
-            >
-              모두 읽음
-            </button>
+            <div className="notification-dropdown-actions">
+              <button
+                type="button"
+                className="notification-settings-inline-button"
+                onClick={handleOpenSettings}
+              >
+                설정
+              </button>
+              <button
+                type="button"
+                className="notification-read-all-button"
+                onClick={() => void markAllAsRead()}
+                disabled={unreadCount === 0 || isMarkingAll}
+              >
+                모두 읽음
+              </button>
+            </div>
           </div>
 
           {errorMessage && (

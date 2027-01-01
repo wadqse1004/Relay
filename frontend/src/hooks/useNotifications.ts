@@ -17,6 +17,22 @@ import {
 import type { NotificationItem } from "../types/notification";
 
 const NOTIFICATION_PAGE_LIMIT = 30;
+const MAX_KNOWN_NOTIFICATION_IDS = 500;
+
+export type UseNotificationsOptions = {
+  onRealtimeNotification?: (notification: NotificationItem) => void;
+};
+
+function rememberBoundedId(set: Set<number>, id: number): void {
+  set.add(id);
+  while (set.size > MAX_KNOWN_NOTIFICATION_IDS) {
+    const oldest = set.values().next().value;
+    if (oldest === undefined) {
+      break;
+    }
+    set.delete(oldest);
+  }
+}
 
 function sortNotificationsDesc(items: NotificationItem[]): NotificationItem[] {
   return [...items].sort((a, b) => {
@@ -76,7 +92,8 @@ function extractErrorMessage(
 
 export function useNotifications(
   recipientId: number | null,
-  accessToken: string | null
+  accessToken: string | null,
+  options?: UseNotificationsOptions
 ) {
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [unreadCount, setUnreadCount] = useState(0);
@@ -92,6 +109,13 @@ export function useNotifications(
   const mutationSeqRef = useRef(0);
   const knownNotificationIdsRef = useRef<Set<number>>(new Set());
   const inFlightSocketIdsRef = useRef<Set<number>>(new Set());
+  const onRealtimeNotificationRef = useRef<
+    ((notification: NotificationItem) => void) | undefined
+  >(options?.onRealtimeNotification);
+
+  useEffect(() => {
+    onRealtimeNotificationRef.current = options?.onRealtimeNotification;
+  }, [options?.onRealtimeNotification]);
 
   const syncFromServer = useCallback(
     async (allowFollowUp = true): Promise<void> => {
@@ -136,9 +160,9 @@ export function useNotifications(
                 ? inFlightSocketIdsRef.current
                 : new Set()
             );
-            knownNotificationIdsRef.current = new Set(
-              merged.map((item) => item.id)
-            );
+            for (const item of merged) {
+              rememberBoundedId(knownNotificationIdsRef.current, item.id);
+            }
             return merged;
           });
 
@@ -201,7 +225,7 @@ export function useNotifications(
         return;
       }
 
-      knownNotificationIdsRef.current.add(incoming.id);
+      rememberBoundedId(knownNotificationIdsRef.current, incoming.id);
       inFlightSocketIdsRef.current.add(incoming.id);
       socketEventSeqRef.current += 1;
 
@@ -209,6 +233,18 @@ export function useNotifications(
 
       if (!incoming.is_read) {
         setUnreadCount((prev) => prev + 1);
+      }
+
+      if (
+        !incoming.is_read &&
+        incoming.sender_id !== activeUserIdRef.current &&
+        onRealtimeNotificationRef.current
+      ) {
+        try {
+          onRealtimeNotificationRef.current(incoming);
+        } catch {
+          // Real-time UX side effects (sound/Toast) must not affect core state
+        }
       }
     };
 
